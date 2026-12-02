@@ -352,6 +352,10 @@ simdjson_inline std::string_view value::raw_json_token() noexcept {
   return std::string_view(reinterpret_cast<const char*>(iter.peek_start()), iter.peek_start_length());
 }
 
+simdjson_warn_unused simdjson_inline error_code value::validate() noexcept {
+  return iter.json_iter().validate_value(iter.start_position());
+}
+
 simdjson_inline simdjson_result<std::string_view> value::raw_json() noexcept {
   json_type t;
   SIMDJSON_TRY(type().get(t));

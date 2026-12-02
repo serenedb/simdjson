@@ -460,8 +460,18 @@ simdjson_inline error_code json_iterator::validate_scalar(const uint8_t *src, bo
 // dispatched from separate places, and the kind of the enclosing container is read only
 // when a container closes.
 simdjson_warn_unused simdjson_never_inline error_code json_iterator::validate_container() noexcept {
+  return validate_tokens(token.position(), true);
+}
+
+simdjson_warn_unused simdjson_never_inline error_code json_iterator::validate_value(token_position start) noexcept {
+  return validate_tokens(start, false);
+}
+
+// With [document], the walk starts at the root container and checks the document ends after it;
+// otherwise it starts at any value and stops where that value ends.
+simdjson_warn_unused simdjson_inline error_code json_iterator::validate_tokens(token_position start, bool document) noexcept {
   const uint8_t *const json = token.buf;
-  token_position pos = token.position();
+  token_position pos = start;
   const token_position end = end_position();
   const size_t max_depth = parser->max_depth();
   // One bit per depth tells whether the container at that depth is an array. Deeper than
@@ -512,10 +522,20 @@ simdjson_warn_unused simdjson_never_inline error_code json_iterator::validate_co
     } \
   } while (0)
 
+  if (pos == end) { return INCOMPLETE_ARRAY_OR_OBJECT; }
   index = *pos++;
   c = json[index];
+  if (c != '{' && c != '[') {
+    if (document) { return TAPE_ERROR; }
+    if (c == '"') {
+      SIMDJSON_VALIDATE_STRING();
+      return SUCCESS;
+    }
+    return validate_scalar(json + index, pos == end);
+  }
   if (pos != end && json[*pos] == c + 2) {
     pos++;
+    if (!document) { return SUCCESS; }
     goto document_end;
   }
   if (c == '[') { goto array_begin; }
@@ -551,7 +571,10 @@ object_continue:
   if (c != '}') { return TAPE_ERROR; }
 
 scope_end:
-  if (--depth == 0) { goto document_end; }
+  if (--depth == 0) {
+    if (!document) { return SUCCESS; }
+    goto document_end;
+  }
   if (is_array[depth / 64] & (uint64_t(1) << (depth % 64))) { goto array_continue; }
   goto object_continue;
 

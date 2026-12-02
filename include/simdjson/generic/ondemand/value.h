@@ -761,6 +761,11 @@ public:
    * If this element is a scalar (string, number, Boolean, null), it returns what
    * raw_json_token() would return.
    */
+  /**
+   * Validates this value as a document validation would, without consuming it: a skipped value
+   * can be checked without the whole document.
+   */
+  simdjson_warn_unused simdjson_inline error_code validate() noexcept;
   simdjson_inline simdjson_result<std::string_view> raw_json() noexcept;
 
   /**

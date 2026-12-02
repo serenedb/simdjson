@@ -424,8 +424,59 @@ namespace validate_tests {
     TEST_SUCCEED();
   }
 
+  bool values_validate_alone() {
+    TEST_START();
+    ondemand::parser parser;
+    {
+      padded_string json(std::string(R"({"a":[1,{"b":[true,null]}],"c":"x","d":{},"e":-1.5,"f":[]})"));
+      ondemand::document doc;
+      ASSERT_SUCCESS(parser.iterate(json).get(doc));
+      ondemand::object object;
+      ASSERT_SUCCESS(doc.get_object().get(object));
+      size_t fields = 0;
+      for (auto field_result : object) {
+        ondemand::field field;
+        ASSERT_SUCCESS(std::move(field_result).get(field));
+        ondemand::value value = field.value();
+        ASSERT_SUCCESS(value.validate());
+        std::string_view key = field.escaped_key();
+        if (key == "c") {
+          std::string_view text;
+          ASSERT_SUCCESS(value.get_string().get(text));
+          ASSERT_EQUAL(text, "x");
+        } else if (key == "e") {
+          double number;
+          ASSERT_SUCCESS(value.get_double().get(number));
+          ASSERT_EQUAL(number, -1.5);
+        }
+        fields++;
+      }
+      ASSERT_EQUAL(fields, 5);
+    }
+    struct invalid { const char *text; error_code error; };
+    const invalid values[] = {
+      {R"({"a":[1 2],"z":1})", TAPE_ERROR},
+      {R"({"a":{"k" 1},"z":1})", TAPE_ERROR},
+      {R"({"a":[{"k":1:2}],"z":1})", TAPE_ERROR},
+      {R"({"a":tru,"z":1})", T_ATOM_ERROR},
+    };
+    for (const auto &entry : values) {
+      std::cout << "  " << entry.text << std::endl;
+      padded_string json(std::string(entry.text));
+      ondemand::document doc;
+      ASSERT_SUCCESS(parser.iterate(json).get(doc));
+      ondemand::object object;
+      ASSERT_SUCCESS(doc.get_object().get(object));
+      ondemand::value value;
+      ASSERT_SUCCESS(object.find_field("a").get(value));
+      ASSERT_ERROR(value.validate(), entry.error);
+    }
+    TEST_SUCCEED();
+  }
+
   bool run() {
     return valid_documents() &&
+           values_validate_alone() &&
            invalid_documents() &&
            readable_after_validate() &&
            readable_root_scalar_after_validate() &&
