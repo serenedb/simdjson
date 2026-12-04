@@ -375,8 +375,12 @@ simdjson_inline bool json_iterator::has_backslash(const uint8_t *src, size_t len
   return ((((lo - ONES) & ~lo) | ((hi - ONES) & ~hi)) & HIGHS) != 0;
 }
 
+// Most strings are short: up to sixteen bytes take the two-word check, with no copy and no loop.
 simdjson_inline bool json_iterator::has_backslash(const uint8_t *src, size_t len) noexcept {
   constexpr size_t STEP = backslash_and_quote::BYTES_PROCESSED;
+  if (len <= 16) {
+    return has_backslash<backslash_and_quote>(src, len, std::false_type());
+  }
   return has_backslash<backslash_and_quote>(src, len, std::integral_constant<bool, STEP >= 16 && STEP <= 64>());
 }
 
@@ -426,33 +430,26 @@ full:
 // Checks a value that is neither a container nor a string. When it is the last token, the
 // document was cut short.
 simdjson_inline error_code json_iterator::validate_scalar(const uint8_t *src, bool last) noexcept {
-  switch (*src) {
-    case 't': case 'f': case 'n': case '-': case '0': case '1': case '2': case '3': case '4':
-    case '5': case '6': case '7': case '8': case '9':
-#if SIMDJSON_ENABLE_NAN_INF
-    case 'N': case 'i': case 'I':
-#endif
-      break;
-    default:
-      return TAPE_ERROR;
-  }
   // The scalar is not the last token, so the parsers read inside the document.
-  if (last) { return INCOMPLETE_ARRAY_OR_OBJECT; }
   switch (*src) {
-    case 't': return atomparsing::is_valid_true_atom(src) ? SUCCESS : T_ATOM_ERROR;
-    case 'f': return atomparsing::is_valid_false_atom(src) ? SUCCESS : F_ATOM_ERROR;
+    case 't': return last ? INCOMPLETE_ARRAY_OR_OBJECT : atomparsing::is_valid_true_atom(src) ? SUCCESS : T_ATOM_ERROR;
+    case 'f': return last ? INCOMPLETE_ARRAY_OR_OBJECT : atomparsing::is_valid_false_atom(src) ? SUCCESS : F_ATOM_ERROR;
     case 'n':
+      if (last) { return INCOMPLETE_ARRAY_OR_OBJECT; }
 #if SIMDJSON_ENABLE_NAN_INF
       return atomparsing::is_valid_null_atom(src) || atomparsing::is_valid_nan_atom(src) ? SUCCESS : N_ATOM_ERROR;
 #else
       return atomparsing::is_valid_null_atom(src) ? SUCCESS : N_ATOM_ERROR;
 #endif
 #if SIMDJSON_ENABLE_NAN_INF
-    case 'N': return atomparsing::is_valid_nan_atom(src) ? SUCCESS : TAPE_ERROR;
-    case 'i': case 'I': return atomparsing::is_valid_inf_atom(src) ? SUCCESS : TAPE_ERROR;
+    case 'N': return last ? INCOMPLETE_ARRAY_OR_OBJECT : atomparsing::is_valid_nan_atom(src) ? SUCCESS : TAPE_ERROR;
+    case 'i': case 'I': return last ? INCOMPLETE_ARRAY_OR_OBJECT : atomparsing::is_valid_inf_atom(src) ? SUCCESS : TAPE_ERROR;
 #endif
+    case '-': case '0': case '1': case '2': case '3': case '4':
+    case '5': case '6': case '7': case '8': case '9':
+      return last ? INCOMPLETE_ARRAY_OR_OBJECT : validate_number(src);
     default:
-      return validate_number(src);
+      return TAPE_ERROR;
   }
 }
 
