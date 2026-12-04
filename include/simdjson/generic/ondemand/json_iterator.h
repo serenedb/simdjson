@@ -100,7 +100,9 @@ public:
    * Validates the value whose first token is at [start] without moving the iterator: its
    * containers, strings and scalars as validate_container() checks a document's.
    */
-  simdjson_warn_unused error_code validate_value(token_position start) noexcept;
+  simdjson_warn_unused simdjson_inline error_code validate_value(token_position start,
+                                                                 token_position *value_end = nullptr) noexcept;
+  simdjson_warn_unused error_code validate_nested(token_position start, token_position *value_end) noexcept;
   static simdjson_inline bool has_backslash(const uint8_t *src, size_t len) noexcept;
   template <typename BQ>
   static simdjson_inline bool has_backslash(const uint8_t *src, size_t len, std::true_type) noexcept;
@@ -109,7 +111,8 @@ public:
   static simdjson_inline size_t count_digits(const uint8_t *p) noexcept;
   static simdjson_inline error_code validate_number(const uint8_t *src) noexcept;
   static simdjson_inline error_code validate_scalar(const uint8_t *src, bool last) noexcept;
-  simdjson_warn_unused simdjson_inline error_code validate_tokens(token_position start, bool document) noexcept;
+  simdjson_warn_unused simdjson_inline error_code validate_tokens(token_position start, bool document,
+                                                                  token_position *value_end = nullptr) noexcept;
   /**
    * Calls the visitor for the array or object at the start position and everything in it,
    * without recursion (see document::visit()). The container is at depth parent_depth + 1. At

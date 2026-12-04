@@ -463,20 +463,45 @@ simdjson_warn_unused simdjson_never_inline error_code json_iterator::validate_co
   return validate_tokens(token.position(), true);
 }
 
-simdjson_warn_unused simdjson_never_inline error_code json_iterator::validate_value(token_position start) noexcept {
-  return validate_tokens(start, false);
+// A scalar or a string is checked in place; only a container takes the walk.
+simdjson_warn_unused simdjson_inline error_code json_iterator::validate_value(token_position start, token_position *value_end) noexcept {
+  const token_position end = end_position();
+  if (start == end) { return INCOMPLETE_ARRAY_OR_OBJECT; }
+  const uint8_t *const json = token.buf;
+  const uint32_t index = *start;
+  const token_position next = start + 1;
+  switch (json[index]) {
+    case '{': case '[':
+      return validate_nested(start, value_end);
+    case '"':
+      if (next == end) { return INCOMPLETE_ARRAY_OR_OBJECT; }
+      if (has_backslash(json + index + 1, *next - index - 1)) {
+        uint8_t *dst = _string_buf_loc;
+        if (!parser->implementation->parse_string(json + index + 1, dst, false)) { return STRING_ERROR; }
+      }
+      break;
+    default:
+      SIMDJSON_TRY(validate_scalar(json + index, next == end));
+      break;
+  }
+  if (value_end) { *value_end = next; }
+  return SUCCESS;
+}
+
+simdjson_warn_unused simdjson_never_inline error_code json_iterator::validate_nested(token_position start, token_position *value_end) noexcept {
+  return validate_tokens(start, false, value_end);
 }
 
 // With [document], the walk starts at the root container and checks the document ends after it;
 // otherwise it starts at any value and stops where that value ends.
-simdjson_warn_unused simdjson_inline error_code json_iterator::validate_tokens(token_position start, bool document) noexcept {
+simdjson_warn_unused simdjson_inline error_code json_iterator::validate_tokens(token_position start, bool document, token_position *value_end) noexcept {
   const uint8_t *const json = token.buf;
   token_position pos = start;
   const token_position end = end_position();
   const size_t max_depth = parser->max_depth();
   // One bit per depth tells whether the container at that depth is an array. Deeper than
   // the fixed stack allows, the bits move to the heap.
-  uint64_t fixed_stack[16]{};
+  uint64_t fixed_stack[16];
   std::unique_ptr<uint64_t[]> heap_stack;
   uint64_t *is_array = fixed_stack;
   size_t depth = 0;
@@ -529,13 +554,19 @@ simdjson_warn_unused simdjson_inline error_code json_iterator::validate_tokens(t
     if (document) { return TAPE_ERROR; }
     if (c == '"') {
       SIMDJSON_VALIDATE_STRING();
+      if (value_end) { *value_end = pos; }
       return SUCCESS;
     }
-    return validate_scalar(json + index, pos == end);
+    SIMDJSON_TRY(validate_scalar(json + index, pos == end));
+    if (value_end) { *value_end = pos; }
+    return SUCCESS;
   }
   if (pos != end && json[*pos] == c + 2) {
     pos++;
-    if (!document) { return SUCCESS; }
+    if (!document) {
+      if (value_end) { *value_end = pos; }
+      return SUCCESS;
+    }
     goto document_end;
   }
   if (c == '[') { goto array_begin; }
@@ -572,7 +603,10 @@ object_continue:
 
 scope_end:
   if (--depth == 0) {
-    if (!document) { return SUCCESS; }
+    if (!document) {
+      if (value_end) { *value_end = pos; }
+      return SUCCESS;
+    }
     goto document_end;
   }
   if (is_array[depth / 64] & (uint64_t(1) << (depth % 64))) { goto array_continue; }

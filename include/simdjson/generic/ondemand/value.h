@@ -766,6 +766,12 @@ public:
    * can be checked without the whole document.
    */
   simdjson_warn_unused simdjson_inline error_code validate() noexcept;
+  /**
+   * Validates this value as validate() does, then moves past it as reading it would, so that the
+   * next field or element is reached without walking the value again. On failure, the iterator
+   * does not move.
+   */
+  simdjson_warn_unused simdjson_inline error_code validate_past() noexcept;
   simdjson_inline simdjson_result<std::string_view> raw_json() noexcept;
 
   /**

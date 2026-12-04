@@ -356,6 +356,16 @@ simdjson_warn_unused simdjson_inline error_code value::validate() noexcept {
   return iter.json_iter().validate_value(iter.start_position());
 }
 
+simdjson_warn_unused simdjson_inline error_code value::validate_past() noexcept {
+  if (!iter.is_at_start()) { return OUT_OF_ORDER_ITERATION; }
+  json_iterator &json_iter = iter.json_iter();
+  token_position value_end;
+  SIMDJSON_TRY(json_iter.validate_value(iter.start_position(), &value_end));
+  json_iter.token.set_position(value_end);
+  json_iter.ascend_to(iter.depth() - 1);
+  return SUCCESS;
+}
+
 simdjson_inline simdjson_result<std::string_view> value::raw_json() noexcept {
   json_type t;
   SIMDJSON_TRY(type().get(t));

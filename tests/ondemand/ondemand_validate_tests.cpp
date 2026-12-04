@@ -474,9 +474,49 @@ namespace validate_tests {
     TEST_SUCCEED();
   }
 
+  bool values_validate_past() {
+    TEST_START();
+    ondemand::parser parser;
+    padded_string json(std::string(R"({"a":[1,{"b":[true,null]}],"c":"x","d":{},"e":-1.5,"f":[],"g":7})"));
+    ondemand::document doc;
+    ASSERT_SUCCESS(parser.iterate(json).get(doc));
+    ondemand::object object;
+    ASSERT_SUCCESS(doc.get_object().get(object));
+    size_t fields = 0;
+    for (auto field_result : object) {
+      ondemand::field field;
+      ASSERT_SUCCESS(std::move(field_result).get(field));
+      std::string_view key = field.escaped_key();
+      if (key == "g") {
+        int64_t g;
+        ASSERT_SUCCESS(field.value().get(g));
+        ASSERT_EQUAL(g, 7);
+      } else {
+        ASSERT_SUCCESS(field.value().validate_past());
+        ASSERT_ERROR(field.value().validate_past(), OUT_OF_ORDER_ITERATION);
+      }
+      fields++;
+    }
+    ASSERT_EQUAL(fields, 7);
+    ASSERT_TRUE(doc.at_end());
+
+    padded_string invalid(std::string(R"({"a":[1,tru],"b":2})"));
+    ASSERT_SUCCESS(parser.iterate(invalid).get(doc));
+    ondemand::value value;
+    ASSERT_SUCCESS(doc["a"].get(value));
+    ASSERT_ERROR(value.validate_past(), T_ATOM_ERROR);
+    ondemand::array array;
+    ASSERT_SUCCESS(value.get_array().get(array));
+    size_t count;
+    ASSERT_SUCCESS(array.count_elements().get(count));
+    ASSERT_EQUAL(count, 2);
+    TEST_SUCCEED();
+  }
+
   bool run() {
     return valid_documents() &&
            values_validate_alone() &&
+           values_validate_past() &&
            invalid_documents() &&
            readable_after_validate() &&
            readable_root_scalar_after_validate() &&
