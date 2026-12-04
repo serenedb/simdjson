@@ -701,7 +701,8 @@ simdjson_warn_unused simdjson_inline error_code json_iterator::visit_scalar(cons
 }
 
 template <typename V>
-simdjson_warn_unused error_code json_iterator::visit_container(V &visitor, token_position start, size_t parent_depth) {
+simdjson_warn_unused error_code json_iterator::visit_container(V &visitor, token_position start, size_t parent_depth,
+                                                               token_position *container_end) {
   const uint8_t *const json = token.buf;
   token_position pos = start;
   const token_position end = end_position();
@@ -819,6 +820,7 @@ value_end:
 document_end:
 #undef SIMDJSON_VISIT_NEXT
   if (parent_depth == 0 && !streaming() && pos != end) { return TRAILING_CONTENT; }
+  if (container_end) { *container_end = pos; }
   return SUCCESS;
 }
 

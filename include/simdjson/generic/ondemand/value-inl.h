@@ -329,6 +329,21 @@ simdjson_warn_unused simdjson_inline simdjson_result<number> value::get_number()
 
 template <typename V>
 simdjson_warn_unused simdjson_inline error_code value::visit(V &visitor) {
+  return visit_value(visitor, nullptr);
+}
+
+template <typename V>
+simdjson_warn_unused simdjson_inline error_code value::visit_past(V &visitor) {
+  token_position value_end;
+  SIMDJSON_TRY(visit_value(visitor, &value_end));
+  json_iterator &json_iter = iter.json_iter();
+  json_iter.token.set_position(value_end);
+  json_iter.ascend_to(iter.depth() - 1);
+  return SUCCESS;
+}
+
+template <typename V>
+simdjson_warn_unused simdjson_inline error_code value::visit_value(V &visitor, token_position *value_end) {
   if (!iter.is_at_start()) { return OUT_OF_ORDER_ITERATION; }
   json_iterator &json_iter = iter.json_iter();
   const uint8_t *const json = iter.peek_start();
@@ -338,13 +353,14 @@ simdjson_warn_unused simdjson_inline error_code value::visit(V &visitor) {
   error_code error;
   switch (*json) {
     case '{': case '[':
-      error = json_iter.visit_container(visitor, iter.start_position(), size_t(iter.depth() - 1));
+      error = json_iter.visit_container(visitor, iter.start_position(), size_t(iter.depth() - 1), value_end);
       break;
     // A scalar value is nested in a container: its parser reads inside the document.
     case '"': error = json_iter.visit_string(json, false, visitor); break;
     default: error = json_iter.visit_scalar(json, visitor); break;
   }
   json_iter._string_buf_loc = string_buf_loc;
+  if (!error && value_end && *json != '{' && *json != '[') { *value_end = iter.start_position() + 1; }
   return error;
 }
 
@@ -777,6 +793,12 @@ template <typename V>
 simdjson_warn_unused simdjson_inline error_code simdjson_result<SIMDJSON_IMPLEMENTATION::ondemand::value>::visit(V &visitor) {
   if (error()) { return error(); }
   return first.visit(visitor);
+}
+
+template <typename V>
+simdjson_warn_unused simdjson_inline error_code simdjson_result<SIMDJSON_IMPLEMENTATION::ondemand::value>::visit_past(V &visitor) {
+  if (error()) { return error(); }
+  return first.visit_past(visitor);
 }
 
 simdjson_inline simdjson_result<std::string_view> simdjson_result<SIMDJSON_IMPLEMENTATION::ondemand::value>::raw_json_token() noexcept {

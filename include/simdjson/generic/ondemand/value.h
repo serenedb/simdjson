@@ -754,6 +754,16 @@ public:
   simdjson_warn_unused simdjson_inline error_code visit(V &visitor);
 
   /**
+   * Calls the visitor as visit() does, then moves past the value as reading it would, so that
+   * the next field or element is reached without walking the value again. On success, the value
+   * cannot be read anymore; on failure, the iterator does not move.
+   *
+   * @returns what visit() returns.
+   */
+  template <typename V>
+  simdjson_warn_unused simdjson_inline error_code visit_past(V &visitor);
+
+  /**
    * Get a string_view pointing at this value in the JSON document.
    * If this element is an array or an object, it consumes the array or the object
    * and returns a string_view instance corresponding to the
@@ -869,6 +879,13 @@ protected:
    * Create a value.
    */
   simdjson_inline value(const value_iterator &iter) noexcept;
+
+  /**
+   * Calls the visitor as visit() does; on success, stores the position right after the value
+   * in *value_end when that is not null.
+   */
+  template <typename V>
+  simdjson_warn_unused simdjson_inline error_code visit_value(V &visitor, token_position *value_end);
 
   /**
    * Skip this value, allowing iteration to continue.
@@ -1083,6 +1100,8 @@ public:
   simdjson_inline simdjson_result<std::string_view> raw_json() noexcept;
   template <typename V>
   simdjson_warn_unused simdjson_inline error_code visit(V &visitor);
+  template <typename V>
+  simdjson_warn_unused simdjson_inline error_code visit_past(V &visitor);
 
   /** @copydoc simdjson_inline simdjson_result<const char *> current_location() noexcept */
   simdjson_inline simdjson_result<const char *> current_location() noexcept;

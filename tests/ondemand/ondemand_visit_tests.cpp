@@ -961,6 +961,83 @@ namespace visit_tests {
     TEST_SUCCEED();
   }
 
+  bool value_visit_past_continues_iteration() {
+    TEST_START();
+    auto json = R"({"a":{"x":[1,{"y":2}]},"b":"s","c":[],"d":-1.5,"e":{},"f":[3,[4]],"g":7})"_padded;
+    dom::parser dom_parser;
+    dom::object dom_object;
+    ASSERT_SUCCESS(dom_parser.parse(json).get(dom_object));
+    ondemand::parser parser;
+    ondemand::document doc;
+    ASSERT_SUCCESS(parser.iterate(json).get(doc));
+    ondemand::object object;
+    ASSERT_SUCCESS(doc.get_object().get(object));
+    size_t fields = 0;
+    for (auto member : object) {
+      ondemand::field field;
+      ASSERT_SUCCESS(member.get(field));
+      std::string_view key;
+      ASSERT_SUCCESS(field.unescaped_key().get(key));
+      if (key == "g") {
+        int64_t g;
+        ASSERT_SUCCESS(field.value().get(g));
+        ASSERT_EQUAL(g, 7);
+      } else {
+        recording_visitor visitor;
+        ASSERT_SUCCESS(field.value().visit_past(visitor));
+        ASSERT_EQUAL(visitor.rec.out, dom_events(dom_object[key]));
+        recording_visitor late;
+        ASSERT_ERROR(field.value().visit(late), OUT_OF_ORDER_ITERATION);
+      }
+      fields++;
+    }
+    ASSERT_EQUAL(fields, 7);
+    ASSERT_TRUE(doc.at_end());
+
+    auto elements = R"([[1,[2]],{"k":"v"},"s",4,[]])"_padded;
+    dom::array dom_array;
+    ASSERT_SUCCESS(dom_parser.parse(elements).get(dom_array));
+    ASSERT_SUCCESS(parser.iterate(elements).get(doc));
+    ondemand::array array;
+    ASSERT_SUCCESS(doc.get_array().get(array));
+    size_t i = 0;
+    for (auto element : array) {
+      ondemand::value value;
+      ASSERT_SUCCESS(element.get(value));
+      recording_visitor visitor;
+      ASSERT_SUCCESS(value.visit_past(visitor));
+      ASSERT_EQUAL(visitor.rec.out, dom_events(dom_array.at(i)));
+      i++;
+    }
+    ASSERT_EQUAL(i, dom_array.size());
+    TEST_SUCCEED();
+  }
+
+  bool value_visit_past_failure_does_not_move() {
+    TEST_START();
+    auto json = R"({"a":{"p":1,"q":2,"r":3},"b":3})"_padded;
+    ondemand::parser parser;
+    ondemand::document doc;
+    ASSERT_SUCCESS(parser.iterate(json).get(doc));
+    ondemand::value value;
+    ASSERT_SUCCESS(doc["a"].get(value));
+    failing_visitor failing;
+    ASSERT_ERROR(value.visit_past(failing), INCORRECT_TYPE);
+    ondemand::object object;
+    ASSERT_SUCCESS(value.get_object().get(object));
+    int64_t sum = 0;
+    for (auto field : object) {
+      int64_t number;
+      ASSERT_SUCCESS(field.value().get(number));
+      sum += number;
+    }
+    ASSERT_EQUAL(sum, 6);
+    int64_t b;
+    ASSERT_SUCCESS(doc["b"].get(b));
+    ASSERT_EQUAL(b, 3);
+    TEST_SUCCEED();
+  }
+
   bool value_visit_errors() {
     TEST_START();
     struct invalid { const char *text; error_code error; };
@@ -1107,6 +1184,8 @@ namespace visit_tests {
            value_visit_matches_dom() &&
            value_visit_array_elements() &&
            value_visit_root_and_read_value() &&
+           value_visit_past_continues_iteration() &&
+           value_visit_past_failure_does_not_move() &&
            value_visit_errors() &&
            value_visit_string_buffer() &&
            value_visit_depth() &&
