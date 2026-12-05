@@ -120,6 +120,8 @@ public:
   /** Calls the visitor for a number that numberparsing::parse_number accepted. */
   template <typename V>
   static simdjson_warn_unused simdjson_inline error_code visit_number(const number &value, const char *raw, V &visitor);
+  template <typename V>
+  static simdjson_warn_unused simdjson_inline error_code visit_big_integer(const char *raw, V &visitor);
 
   /**
    * Tell whether the iterator is still at the start

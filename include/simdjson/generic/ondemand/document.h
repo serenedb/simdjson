@@ -795,9 +795,11 @@ public:
    *   error_code on_double(double value, const char *raw);
    *   error_code on_bool(bool value);
    *   error_code on_null();
+   *   error_code on_big_integer(const char *raw);           // optional
    *
    * raw points at the number in the document, so that the visitor can tell -0 from 0, for
-   * example. As with the DOM parser, an integer that does not fit in 64 bits is a BIGINT_ERROR.
+   * example. An integer that does not fit in 64 bits goes to on_big_integer if the visitor has
+   * it; otherwise, as with the DOM parser, it is a BIGINT_ERROR.
    *
    * A key or a string without escapes is a view into the document: it is valid as long as the
    * document's bytes are. A key or a string with escapes is unescaped into the parser: it is
