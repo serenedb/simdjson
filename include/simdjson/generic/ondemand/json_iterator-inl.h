@@ -588,7 +588,23 @@ simdjson_warn_unused simdjson_inline error_code json_iterator::visit_number(cons
     case number_type::signed_integer: return visitor.on_int64(value.get_int64(), raw);
     case number_type::unsigned_integer: return visitor.on_uint64(value.get_uint64(), raw);
     case number_type::floating_point_number: return visitor.on_double(value.get_double(), raw);
-    default: return BIGINT_ERROR;
+    default: return visit_big_integer(raw, visitor);
+  }
+}
+
+template <typename V, typename = void>
+struct visitor_has_on_big_integer : std::false_type {};
+template <typename V>
+struct visitor_has_on_big_integer<V, std::void_t<decltype(std::declval<V &>().on_big_integer(static_cast<const char *>(nullptr)))>> : std::true_type {};
+
+template <typename V>
+simdjson_warn_unused simdjson_inline error_code json_iterator::visit_big_integer(const char *raw, V &visitor) {
+  if constexpr (visitor_has_on_big_integer<V>::value) {
+    return visitor.on_big_integer(raw);
+  } else {
+    (void)raw;
+    (void)visitor;
+    return BIGINT_ERROR;
   }
 }
 
@@ -627,7 +643,9 @@ simdjson_warn_unused simdjson_inline error_code json_iterator::visit_scalar(cons
     case '5': case '6': case '7': case '8': case '9':
     {
       number value;
-      SIMDJSON_TRY(numberparsing::parse_number(src, value));
+      const error_code parsed = numberparsing::parse_number(src, value);
+      if (parsed == BIGINT_ERROR) { return visit_big_integer(reinterpret_cast<const char *>(src), visitor); }
+      SIMDJSON_TRY(parsed);
       return visit_number(value, reinterpret_cast<const char *>(src), visitor);
     }
 #if SIMDJSON_ENABLE_NAN_INF
