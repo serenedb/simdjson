@@ -54,6 +54,17 @@ simdjson_inline int trailing_zeroes(uint64_t input_num) {
 #endif// _MSC_VER
 }
 
+// For example, prefix_xor(00100100) == 00011100
+simdjson_inline uint64_t prefix_xor(uint64_t bitmask) {
+  bitmask ^= bitmask << 1;
+  bitmask ^= bitmask << 2;
+  bitmask ^= bitmask << 4;
+  bitmask ^= bitmask << 8;
+  bitmask ^= bitmask << 16;
+  bitmask ^= bitmask << 32;
+  return bitmask;
+}
+
 simdjson_inline int count_ones(uint64_t input_num) {
 #ifdef _MSC_VER
   input_num -= (input_num >> 1) & 0x5555555555555555;
