@@ -201,6 +201,10 @@ namespace {
     }) {}
 #endif
 
+    // Repeat a 16-byte table in memory as many times as necessary (usually for lookup tables)
+    simdjson_inline static simd8<uint8_t> repeat_16(const uint8_t table[16]) {
+      return vld1q_u8(table);
+    }
     // Repeat 16 values as many times as necessary (usually for lookup tables)
     simdjson_inline static simd8<uint8_t> repeat_16(
       uint8_t v0,  uint8_t v1,  uint8_t v2,  uint8_t v3,  uint8_t v4,  uint8_t v5,  uint8_t v6,  uint8_t v7,

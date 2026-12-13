@@ -267,6 +267,10 @@ namespace simd {
       v16,v17,v18,v19,v20,v21,v22,v23,
       v24,v25,v26,v27,v28,v29,v30,v31
     )) {}
+    // Repeat a 16-byte table in memory as many times as necessary (usually for lookup tables)
+    simdjson_inline static simd8<uint8_t> repeat_16(const uint8_t table[16]) {
+      return _mm256_broadcastsi128_si256(_mm_loadu_si128(reinterpret_cast<const __m128i *>(table)));
+    }
     // Repeat 16 values as many times as necessary (usually for lookup tables)
     simdjson_inline static simd8<uint8_t> repeat_16(
       uint8_t v0,  uint8_t v1,  uint8_t v2,  uint8_t v3,  uint8_t v4,  uint8_t v5,  uint8_t v6,  uint8_t v7,
