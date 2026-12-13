@@ -46,11 +46,18 @@ struct json_escape_scanner {
    *        escaped itself). e.g. block.eq('\\')
    */
   simdjson_really_inline escaped_and_escape next(uint64_t backslash) noexcept {
-
 #if !SIMDJSON_SKIP_BACKSLASH_SHORT_CIRCUIT
     if (!backslash) { return {next_escaped_without_backslashes(), 0}; }
 #endif
+    return next_branchless(backslash);
+  }
 
+  /**
+   * next() without its shortcut for words that have no backslash, for callers
+   * whose words have backslashes too irregularly for that branch to predict.
+   * The result is the same.
+   */
+  simdjson_really_inline escaped_and_escape next_branchless(uint64_t backslash) noexcept {
     // |                                | Mask (shows characters instead of 1's) | Depth | Instructions        |
     // |--------------------------------|----------------------------------------|-------|---------------------|
     // | string                         | `\\n_\\\n___\\\n___\\\\___\\\\__\\\`   |       |                     |
