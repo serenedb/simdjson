@@ -592,20 +592,28 @@ simdjson_warn_unused simdjson_inline error_code json_iterator::visit_number(cons
   }
 }
 
-template <typename V, typename = void>
-struct visitor_has_on_big_integer : std::false_type {};
 template <typename V>
-struct visitor_has_on_big_integer<V, std::void_t<decltype(std::declval<V &>().on_big_integer(static_cast<const char *>(nullptr)))>> : std::true_type {};
+struct visitor_has_on_big_integer {
+  template <typename U>
+  static auto test(int) -> decltype(std::declval<U &>().on_big_integer(static_cast<const char *>(nullptr)), std::true_type{});
+  template <typename U>
+  static std::false_type test(...);
+  static constexpr bool value = decltype(test<V>(0))::value;
+};
+
+template <typename V>
+simdjson_inline error_code visit_big_integer_with(const char *raw, V &visitor, std::true_type) {
+  return visitor.on_big_integer(raw);
+}
+
+template <typename V>
+simdjson_inline error_code visit_big_integer_with(const char *, V &, std::false_type) {
+  return BIGINT_ERROR;
+}
 
 template <typename V>
 simdjson_warn_unused simdjson_inline error_code json_iterator::visit_big_integer(const char *raw, V &visitor) {
-  if constexpr (visitor_has_on_big_integer<V>::value) {
-    return visitor.on_big_integer(raw);
-  } else {
-    (void)raw;
-    (void)visitor;
-    return BIGINT_ERROR;
-  }
+  return visit_big_integer_with(raw, visitor, std::integral_constant<bool, visitor_has_on_big_integer<V>::value>{});
 }
 
 template <typename V>
