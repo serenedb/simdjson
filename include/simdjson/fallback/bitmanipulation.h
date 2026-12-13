@@ -54,6 +54,17 @@ simdjson_inline int trailing_zeroes(uint64_t input_num) {
 #endif// _MSC_VER
 }
 
+simdjson_inline int count_ones(uint64_t input_num) {
+#ifdef _MSC_VER
+  input_num -= (input_num >> 1) & 0x5555555555555555;
+  input_num = (input_num & 0x3333333333333333) + ((input_num >> 2) & 0x3333333333333333);
+  input_num = (input_num + (input_num >> 4)) & 0x0f0f0f0f0f0f0f0f;
+  return int((input_num * 0x0101010101010101) >> 56);
+#else
+  return __builtin_popcountll(input_num);
+#endif// _MSC_VER
+}
+
 } // unnamed namespace
 } // namespace fallback
 } // namespace simdjson

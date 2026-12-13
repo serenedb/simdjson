@@ -3,6 +3,7 @@
 #endif
 
 #include "simdjson/generic/base.h"
+#include "simdjson/generic/bit_indexes.h"
 #include "simdjson/generic/jsoncharutils.h"
 #include "simdjson/generic/atomparsing.h"
 #include "simdjson/generic/dom_parser_implementation.h"

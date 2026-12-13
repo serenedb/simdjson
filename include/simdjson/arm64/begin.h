@@ -1,4 +1,5 @@
 #define SIMDJSON_IMPLEMENTATION arm64
+#define SIMDJSON_CUSTOM_BIT_INDEXES 1
 #include "simdjson/arm64/base.h"
 #include "simdjson/arm64/intrinsics.h"
 #include "simdjson/arm64/bitmanipulation.h"

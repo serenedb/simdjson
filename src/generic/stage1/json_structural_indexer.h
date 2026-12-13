@@ -28,102 +28,18 @@ public:
 
   simdjson_inline bit_indexer(uint32_t *index_buf) : tail(index_buf) {}
 
-#if SIMDJSON_PREFER_REVERSE_BITS
-  /**
-    * ARM lacks a fast trailing zero instruction, but it has a fast
-    * bit reversal instruction and a fast leading zero instruction.
-    * Thus it may be profitable to reverse the bits (once) and then
-    * to rely on a sequence of instructions that call the leading
-    * zero instruction.
-    *
-    * Performance notes:
-    * The chosen routine is not optimal in terms of data dependency
-    * since zero_leading_bit might require two instructions. However,
-    * it tends to minimize the total number of instructions which is
-    * beneficial.
-    */
-  simdjson_inline void write_index(uint32_t *dst, uint32_t idx, uint64_t& rev_bits, int i) {
-    int lz = leading_zeroes(rev_bits);
-    dst[i] = static_cast<uint32_t>(idx) + lz;
-    rev_bits = zero_leading_bit(rev_bits, lz);
-  }
-#else
-  /**
-    * Under recent x64 systems, we often have both a fast trailing zero
-    * instruction and a fast 'clear-lower-bit' instruction so the following
-    * algorithm can be competitive.
-    */
-
-  simdjson_inline void write_index(uint32_t *dst, uint32_t idx, uint64_t& bits, int i) {
-    dst[i] = idx + trailing_zeroes(bits);
-    bits = clear_lowest_bit(bits);
-  }
-#endif // SIMDJSON_PREFER_REVERSE_BITS
-
-  template <int START, int N>
-  simdjson_inline int write_indexes(uint32_t *dst, uint32_t idx, uint64_t& bits) {
-    write_index(dst, idx, bits, START);
-    SIMDJSON_IF_CONSTEXPR (N > 1) {
-      write_indexes<(N-1>0?START+1:START), (N-1>=0?N-1:1)>(dst, idx, bits);
-    }
-    return START+N;
-  }
-
-  template <int START, int END, int STEP>
-  simdjson_inline int write_indexes_stepped(uint32_t *dst, uint32_t idx, uint64_t& bits, int cnt) {
-    write_indexes<START, STEP>(dst, idx, bits);
-    SIMDJSON_IF_CONSTEXPR ((START+STEP)  < END) {
-      if (simdjson_unlikely((START+STEP) < cnt)) {
-        write_indexes_stepped<(START+STEP<END?START+STEP:END), END, STEP>(dst, idx, bits, cnt);
-      }
-    }
-    return ((END-START) % STEP) == 0 ? END : (END-START) - ((END-START) % STEP) + STEP;
-  }
-
   // flatten out values in 'bits' assuming that they are are to have values of idx
   // plus their position in the bitvector, and store these indexes at
   // base_ptr[base] incrementing base as we go
   // will potentially store extra values beyond end of valid bits, so base_ptr
   // needs to be large enough to handle this
-  //
-  // If the kernel sets SIMDJSON_GENERIC_JSON_STRUCTURAL_INDEXER_CUSTOM_BIT_INDEXER, then it
-  // will provide its own version of the code.
-#ifdef SIMDJSON_GENERIC_JSON_STRUCTURAL_INDEXER_CUSTOM_BIT_INDEXER
-  simdjson_inline void write(uint32_t idx, uint64_t bits);
-#else
   simdjson_inline void write(uint32_t idx, uint64_t bits) {
     // In some instances, the next branch is expensive because it is mispredicted.
     // Unfortunately, in other cases,
     // it helps tremendously.
-    if (bits == 0)
-        return;
-
-    uint32_t *dst = this->tail;
-    int cnt = static_cast<int>(count_ones(bits));
-
-#if SIMDJSON_PREFER_REVERSE_BITS
-    bits = reverse_bits(bits);
-#endif
-#ifdef SIMDJSON_STRUCTURAL_INDEXER_STEP
-    static constexpr const int STEP = SIMDJSON_STRUCTURAL_INDEXER_STEP;
-#else
-    static constexpr const int STEP = 4;
-#endif
-    static constexpr const int STEP_UNTIL = 24;
-
-    write_indexes_stepped<0, STEP_UNTIL, STEP>(dst, idx, bits, cnt);
-    SIMDJSON_IF_CONSTEXPR (STEP_UNTIL < 64) {
-      if (simdjson_unlikely(STEP_UNTIL < cnt)) {
-        for (int i=STEP_UNTIL; i<cnt; i++) {
-          write_index(dst, idx, bits, i);
-        }
-      }
-    }
-
-    this->tail = dst + cnt;
+    if (bits == 0) { return; }
+    this->tail = write_bit_indexes<4, 5>(this->tail, idx, bits);
   }
-#endif // SIMDJSON_GENERIC_JSON_STRUCTURAL_INDEXER_CUSTOM_BIT_INDEXER
-
 };
 
 class json_structural_indexer {
@@ -514,8 +430,5 @@ simdjson_inline error_code json_structural_indexer::finish(dom_parser_implementa
 } // unnamed namespace
 } // namespace SIMDJSON_IMPLEMENTATION
 } // namespace simdjson
-
-// Clear CUSTOM_BIT_INDEXER so other implementations can set it if they need to.
-#undef SIMDJSON_GENERIC_JSON_STRUCTURAL_INDEXER_CUSTOM_BIT_INDEXER
 
 #endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_STRUCTURAL_INDEXER_H

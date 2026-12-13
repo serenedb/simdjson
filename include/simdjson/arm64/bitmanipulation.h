@@ -102,6 +102,45 @@ simdjson_inline uint64_t zero_leading_bit(uint64_t rev_bits, int leading_zeroes)
 
 #endif
 
+simdjson_inline uint32_t next_bit_index(uint32_t base, uint64_t &bits) {
+#if SIMDJSON_PREFER_REVERSE_BITS
+  const int index = leading_zeroes(bits);
+  bits = zero_leading_bit(bits, index);
+#else
+  const int index = trailing_zeroes(bits);
+  bits = clear_lowest_bit(bits);
+#endif
+  return base + uint32_t(index);
+}
+
+/**
+ * write_bit_indexes from simdjson/generic/bit_indexes.h. Past the first FIRST
+ * entries it goes on by pairs rather than groups of four, without STEPS:
+ * typical JSON has four to eight structural characters per 64 bytes, so pairs
+ * waste less work at the cost of one more branch on dense words. Where bit
+ * reversal is fast, it reverses the word once and finds each index with a
+ * leading zero count.
+ */
+template <int FIRST = 4, int STEPS = 0>
+simdjson_inline uint32_t *write_bit_indexes(uint32_t *out, uint32_t base, uint64_t bits) {
+  const int count = count_ones(bits);
+#if SIMDJSON_PREFER_REVERSE_BITS
+  bits = reverse_bits(bits);
+#endif
+  for (int i = 0; i < FIRST; i++) {
+    out[i] = next_bit_index(base, bits);
+  }
+  for (int i = FIRST; i < 24; i += 2) {
+    if (simdjson_likely(count <= i)) { return out + count; }
+    out[i] = next_bit_index(base, bits);
+    out[i + 1] = next_bit_index(base, bits);
+  }
+  for (int i = 24; i < count; i++) {
+    out[i] = next_bit_index(base, bits);
+  }
+  return out + count;
+}
+
 
 } // unnamed namespace
 } // namespace arm64
