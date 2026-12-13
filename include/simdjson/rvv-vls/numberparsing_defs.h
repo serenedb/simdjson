@@ -36,15 +36,6 @@ static simdjson_inline uint32_t parse_eight_digits_unrolled(const uint8_t *chars
   return parse_eight_digits_unrolled(reinterpret_cast<const char *>(chars));
 }
 
-/** @private */
-simdjson_inline internal::value128 full_multiplication(uint64_t value1, uint64_t value2) {
-  internal::value128 answer;
-  __uint128_t r = (static_cast<__uint128_t>(value1)) * value2;
-  answer.low = uint64_t(r);
-  answer.high = uint64_t(r >> 64);
-  return answer;
-}
-
 } // namespace numberparsing
 } // namespace rvv_vls
 } // namespace simdjson
