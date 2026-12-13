@@ -9,6 +9,29 @@
 #include <simdjson/icelake/implementation.h>
 
 #include <simdjson/icelake/begin.h>
+
+// Stage 1 checks UTF-8 with simdutf's AVX-512 checker, compiled here for this
+// instruction set: it uses intrinsics only, so it is there even when simdutf
+// leaves out its own AVX-512 implementation.
+namespace simdutf {
+namespace icelake {
+namespace {
+#include "icelake/icelake_utf8_validation.inl.cpp"
+} // namespace
+} // namespace icelake
+} // namespace simdutf
+namespace simdjson {
+namespace icelake {
+namespace {
+namespace utf8_validation {
+using simdutf_checker = ::simdutf::icelake::avx512_utf8_checker;
+simdjson_inline __m512i simdutf_input(const simd::simd8x64<uint8_t> &in) {
+  return in.chunks[0].value;
+}
+} // namespace utf8_validation
+} // namespace
+} // namespace icelake
+} // namespace simdjson
 #include <generic/amalgamated.h>
 #include <generic/stage1/amalgamated.h>
 #include <generic/stage2/amalgamated.h>
@@ -90,16 +113,6 @@ simdjson_inline json_character_block json_character_block::classify(const simd::
   return { whitespace, op };
 }
 
-simdjson_inline bool is_ascii(const simd8x64<uint8_t>& input) {
-  return input.reduce_or().is_ascii();
-}
-
-simdjson_inline simd8<uint8_t> must_be_2_3_continuation(const simd8<uint8_t> prev2, const simd8<uint8_t> prev3) {
-  simd8<uint8_t> is_third_byte  = prev2.saturating_sub(0xe0u-0x80); // Only 111_____ will be >= 0x80
-  simd8<uint8_t> is_fourth_byte = prev3.saturating_sub(0xf0u-0x80); // Only 1111____ will be >= 0x80
-  return is_third_byte | is_fourth_byte;
-}
-
 } // unnamed namespace
 } // namespace icelake
 } // namespace simdjson
@@ -126,7 +139,7 @@ simdjson_warn_unused error_code dom_parser_implementation::stage1(const uint8_t 
 }
 
 simdjson_warn_unused bool implementation::validate_utf8(const char *buf, size_t len) const noexcept {
-  return icelake::stage1::generic_validate_utf8(buf,len);
+  return simdutf::validate_utf8(buf, len);
 }
 
 simdjson_warn_unused error_code dom_parser_implementation::stage2(dom::document &_doc) noexcept {

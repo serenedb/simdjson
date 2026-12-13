@@ -335,7 +335,9 @@ simdjson_warn_unused error_code minify(const char *buf, size_t len, char *dst, s
   return get_active_implementation()->minify(reinterpret_cast<const uint8_t *>(buf), len, reinterpret_cast<uint8_t *>(dst), dst_len);
 }
 simdjson_warn_unused bool validate_utf8(const char *buf, size_t len) noexcept {
-  return get_active_implementation()->validate_utf8(buf, len);
+  // Every implementation validates with simdutf, which picks its own: going
+  // through simdjson's would choose twice.
+  return simdutf::validate_utf8(buf, len);
 }
 const implementation * builtin_implementation() {
   static const implementation * builtin_impl = get_available_implementations()[SIMDJSON_STRINGIFY(SIMDJSON_BUILTIN_IMPLEMENTATION)];

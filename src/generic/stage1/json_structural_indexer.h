@@ -3,13 +3,12 @@
 #ifndef SIMDJSON_CONDITIONAL_INCLUDE
 #define SIMDJSON_SRC_GENERIC_STAGE1_JSON_STRUCTURAL_INDEXER_H
 #include <generic/stage1/base.h>
-#include <generic/stage1/utf8_lookup4_algorithm.h>
+#include <generic/stage1/utf8_checker.h>
 #include <generic/stage1/buf_block_reader.h>
 #include <generic/stage1/json_string_scanner.h>
 #include <generic/stage1/json_scanner.h>
 #include <generic/stage1/json_minifier.h>
 #include <generic/stage1/find_next_document_index.h>
-#include <generic/stage1/utf8_validator.h>
 #endif // SIMDJSON_CONDITIONAL_INCLUDE
 
 // This file contains the common code every implementation uses in stage1
@@ -73,25 +72,7 @@ private:
 simdjson_inline json_structural_indexer::json_structural_indexer(uint32_t *structural_indexes) : indexer{structural_indexes} {}
 
 // Skip the last character if it is partial
-simdjson_inline size_t trim_partial_utf8(const uint8_t *buf, size_t len) {
-  if (simdjson_unlikely(len < 3)) {
-    switch (len) {
-      case 2:
-        if (buf[len-1] >= 0xc0) { return len-1; } // 2-, 3- and 4-byte characters with only 1 byte left
-        if (buf[len-2] >= 0xe0) { return len-2; } // 3- and 4-byte characters with only 2 bytes left
-        return len;
-      case 1:
-        if (buf[len-1] >= 0xc0) { return len-1; } // 2-, 3- and 4-byte characters with only 1 byte left
-        return len;
-      case 0:
-        return len;
-    }
-  }
-  if (buf[len-1] >= 0xc0) { return len-1; } // 2-, 3- and 4-byte characters with only 1 byte left
-  if (buf[len-2] >= 0xe0) { return len-2; } // 3- and 4-byte characters with only 1 byte left
-  if (buf[len-3] >= 0xf0) { return len-3; } // 4-byte characters with only 3 bytes left
-  return len;
-}
+using ::simdutf::scalar::utf8::trim_partial_utf8;
 
 //
 // PERF NOTES:
@@ -147,10 +128,13 @@ error_code json_structural_indexer::index(const uint8_t *buf, size_t len, dom_pa
   return indexer.finish(parser, reader.block_index(), len, partial);
 }
 
-// The error of a document that has an unclosed string, in regular mode.
-simdjson_never_inline error_code unclosed_string_error(const uint8_t *buf, size_t len, bool unescaped_chars, bool utf8_suspect) noexcept {
+// The error of a document that has an unclosed string, in regular mode: the
+// parser holds the whole document. A character cut by the end of the input
+// belongs to the unclosed string, as when streaming. The block loop keeps no
+// pointer or length alive for it.
+simdjson_never_inline error_code unclosed_string_error(const dom_parser_implementation &parser, bool unescaped_chars, bool utf8_suspect) noexcept {
   if (unescaped_chars) { return UNESCAPED_CHARS; }
-  if (utf8_suspect && !generic_validate_utf8<utf8_checker>(buf, trim_partial_utf8(buf, len))) { return UTF8_ERROR; }
+  if (utf8_suspect && !simdutf::validate_utf8(reinterpret_cast<const char *>(parser.buf), trim_partial_utf8(parser.buf, parser.len))) { return UTF8_ERROR; }
   return UNCLOSED_STRING;
 }
 
@@ -181,7 +165,7 @@ simdjson_inline error_code json_structural_indexer::index_small(const uint8_t *b
   parser.structural_indexes[n + 2] = 0;
   parser.next_structural_index = 0;
   if (simdjson_unlikely(error != SUCCESS)) {
-    return unclosed_string_error(buf, len, indexer.unescaped_chars_error != 0, indexer.checker.errors() != SUCCESS);
+    return unclosed_string_error(parser, indexer.unescaped_chars_error != 0, indexer.checker.errors() != SUCCESS);
   }
   if (indexer.unescaped_chars_error) { return UNESCAPED_CHARS; }
   // The bytes past len are spaces: no index exceeds len, unlike in finish().
@@ -272,14 +256,8 @@ simdjson_inline error_code json_structural_indexer::finish(dom_parser_implementa
   // document_stream::truncated_bytes() reads them even on error.
   if (simdjson_unlikely(should_we_exit)) {
     // The error is UNCLOSED_STRING, which iterate_allow_incomplete_json()
-    // accepts: it must not hide an invalid input. A character cut by the end
-    // of the input belongs to the unclosed string, as when streaming.
-    if (unescaped_chars_error) { return UNESCAPED_CHARS; }
-    if (checker.errors() != SUCCESS &&
-        !generic_validate_utf8<utf8_checker>(parser.buf, trim_partial_utf8(parser.buf, len))) {
-      return UTF8_ERROR;
-    }
-    return error;
+    // accepts: it must not hide an invalid input.
+    return unclosed_string_error(parser, unescaped_chars_error != 0, checker.errors() != SUCCESS);
   }
   if (unescaped_chars_error) { return UNESCAPED_CHARS; }
 
