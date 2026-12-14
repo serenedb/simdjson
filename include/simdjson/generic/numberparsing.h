@@ -6,7 +6,6 @@
 #include "simdjson/generic/jsoncharutils.h"
 #include "simdjson/generic/atomparsing.h"
 #include "simdjson/internal/numberparsing_tables.h"
-#include "simdjson/internal/numberparsing.h"
 #endif // SIMDJSON_CONDITIONAL_INCLUDE
 
 #include <fast_float/fast_float.h>
@@ -254,8 +253,10 @@ simdjson_inline uint64_t parse_integer_digits(const uint8_t *&p) {
     if (digit_count == 0) { return 0; }
     p += digit_count;
 
-    // Move the digits to the top; the zero bytes shifted in are leading zeros.
-    return internal::parse_eight_digits_swar(val << (64 - 8 * digit_count));
+    // Move the digits to the top and keep their values: the zero bytes shifted
+    // in are leading zeros.
+    return fast_float::parse_eight_digit_values_unrolled(
+        (val << (64 - 8 * digit_count)) & 0x0F0F0F0F0F0F0F0F);
   }
 
   i = parse_eight_digits_unrolled(p);

@@ -4,7 +4,6 @@
 #ifndef SIMDJSON_CONDITIONAL_INCLUDE
 #include "simdjson/fallback/base.h"
 #include "simdjson/internal/numberparsing_tables.h"
-#include "simdjson/internal/numberparsing.h"
 #endif // SIMDJSON_CONDITIONAL_INCLUDE
 
 #include <cstring>
@@ -16,6 +15,8 @@ void found_unsigned_integer(uint64_t result, const uint8_t *buf);
 void found_float(double result, const uint8_t *buf);
 #endif
 
+#include <fast_float/fast_float.h>
+
 namespace simdjson {
 namespace fallback {
 namespace numberparsing {
@@ -24,7 +25,7 @@ namespace numberparsing {
 static simdjson_inline uint32_t parse_eight_digits_unrolled(const char *chars) {
   uint64_t val;
   std::memcpy(&val, chars, sizeof(uint64_t));
-  return internal::parse_eight_digits_swar(val);
+  return fast_float::parse_eight_digits_unrolled(val);
 }
 
 /** @private */

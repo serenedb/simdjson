@@ -5,7 +5,6 @@
 #include "simdjson/ppc64/base.h"
 #include "simdjson/ppc64/intrinsics.h"
 #include "simdjson/internal/numberparsing_tables.h"
-#include "simdjson/internal/numberparsing.h"
 #endif // SIMDJSON_CONDITIONAL_INCLUDE
 
 #include <cstring>
@@ -15,6 +14,8 @@
 #elif defined(__FreeBSD__)
 #include <sys/endian.h>
 #endif
+
+#include <fast_float/fast_float.h>
 
 namespace simdjson {
 namespace ppc64 {
@@ -32,7 +33,7 @@ static simdjson_inline uint32_t parse_eight_digits_unrolled(const uint8_t *chars
   val = bswap64(val);
 #endif
 #endif
-  return internal::parse_eight_digits_swar(val);
+  return fast_float::parse_eight_digits_unrolled(val);
 }
 
 } // namespace numberparsing

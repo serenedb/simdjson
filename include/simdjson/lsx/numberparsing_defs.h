@@ -5,10 +5,11 @@
 #include "simdjson/lsx/base.h"
 #include "simdjson/lsx/intrinsics.h"
 #include "simdjson/internal/numberparsing_tables.h"
-#include "simdjson/internal/numberparsing.h"
 #endif // SIMDJSON_CONDITIONAL_INCLUDE
 
 #include <cstring>
+
+#include <fast_float/fast_float.h>
 
 namespace simdjson {
 namespace lsx {
@@ -19,7 +20,7 @@ namespace numberparsing {
 static simdjson_inline uint32_t parse_eight_digits_unrolled(const uint8_t *chars) {
   uint64_t val;
   std::memcpy(&val, chars, sizeof(uint64_t));
-  return internal::parse_eight_digits_swar(val);
+  return fast_float::parse_eight_digits_unrolled(val);
 }
 
 } // namespace numberparsing

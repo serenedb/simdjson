@@ -4,7 +4,6 @@
 #ifndef SIMDJSON_CONDITIONAL_INCLUDE
 #include "simdjson/rvv-vls/base.h"
 #include "simdjson/internal/numberparsing_tables.h"
-#include "simdjson/internal/numberparsing.h"
 #endif // SIMDJSON_CONDITIONAL_INCLUDE
 
 #include <cstring>
@@ -15,6 +14,8 @@ void found_integer(int64_t result, const uint8_t *buf);
 void found_unsigned_integer(uint64_t result, const uint8_t *buf);
 void found_float(double result, const uint8_t *buf);
 #endif
+
+#include <fast_float/fast_float.h>
 
 namespace simdjson {
 namespace rvv_vls {
@@ -28,7 +29,7 @@ static simdjson_inline uint32_t parse_eight_digits_unrolled(const char *chars) {
 #else
   val = __riscv_vmv_x(__riscv_vreinterpret_u64m1(__riscv_vlmul_ext_u8m1(__riscv_vle8_v_u8mf2((uint8_t*)chars, 8))));
 #endif
-  return internal::parse_eight_digits_swar(val);
+  return fast_float::parse_eight_digits_unrolled(val);
 }
 
 /** @private */
