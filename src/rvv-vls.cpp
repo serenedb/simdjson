@@ -10,6 +10,56 @@
 
 #include <simdjson/rvv-vls/begin.h>
 #include <simdjson/rvv-vls/simd.h>
+
+// Stage 1 checks UTF-8 with simdutf's generic checker, on simdjson's vectors:
+// simdutf's RVV kernels use vectors of no fixed length. The checker takes a
+// block as an array of vectors.
+namespace simdutf {
+namespace rvv_vls {
+namespace {
+namespace simd {
+template <typename T> using simd8 = ::simdjson::rvv_vls::simd::simd8<T>;
+template <typename T> struct simd8x64;
+template <> struct simd8x64<uint8_t> {
+  static constexpr int NUM_CHUNKS = ::simdjson::rvv_vls::simd::simd8x64<uint8_t>::NUM_CHUNKS;
+  simd8<uint8_t> chunks[NUM_CHUNKS];
+};
+} // namespace simd
+using ::simdjson::rvv_vls::count_ones;
+simdjson_inline bool is_ascii(const simd::simd8x64<uint8_t> &input) {
+  simd::simd8<uint8_t> bits = input.chunks[0];
+  for (int i = 1; i < simd::simd8x64<uint8_t>::NUM_CHUNKS; i++) { bits |= input.chunks[i]; }
+  return bits.is_ascii();
+}
+simdjson_inline simd::simd8<uint8_t> must_be_2_3_continuation(const simd::simd8<uint8_t> prev2, const simd::simd8<uint8_t> prev3) {
+  const simd::simd8<uint8_t> is_third_byte = prev2.saturating_sub(0xe0u - 0x80); // Only 111_____ will be >= 0x80
+  const simd::simd8<uint8_t> is_fourth_byte = prev3.saturating_sub(0xf0u - 0x80); // Only 1111____ will be >= 0x80
+  return is_third_byte | is_fourth_byte;
+}
+} // namespace
+} // namespace rvv_vls
+} // namespace simdutf
+#define SIMDUTF_IMPLEMENTATION rvv_vls
+#include "generic/utf8_validation/utf8_lookup4_algorithm.h"
+#undef SIMDUTF_IMPLEMENTATION
+namespace simdjson {
+namespace rvv_vls {
+namespace {
+namespace utf8_validation {
+using simdutf_checker = ::simdutf::rvv_vls::utf8_validation::utf8_checker;
+template <size_t... I>
+simdjson_inline ::simdutf::rvv_vls::simd::simd8x64<uint8_t>
+simdutf_chunks(const simd::simd8x64<uint8_t> &in, std::index_sequence<I...>) {
+  return {{in.get<I>()...}};
+}
+simdjson_inline ::simdutf::rvv_vls::simd::simd8x64<uint8_t>
+simdutf_input(const simd::simd8x64<uint8_t> &in) {
+  return simdutf_chunks(in, std::make_index_sequence<simd::simd8x64<uint8_t>::NUM_CHUNKS>());
+}
+} // namespace utf8_validation
+} // namespace
+} // namespace rvv_vls
+} // namespace simdjson
 #include <generic/amalgamated.h>
 #include <generic/stage1/amalgamated.h>
 #include <generic/stage2/amalgamated.h>
@@ -63,16 +113,6 @@ simdjson_inline json_character_block json_character_block::classify(const simd::
   };
 }
 
-simdjson_inline bool is_ascii(const simd8x64<uint8_t>& input) {
-  return input.is_ascii();
-}
-
-simdjson_inline simd8<uint8_t> must_be_2_3_continuation(const simd8<uint8_t> prev2, const simd8<uint8_t> prev3) {
-    simd8<uint8_t> is_third_byte  = prev2.saturating_sub(0xe0u-0x80); // Only 111_____ will be >= 0x80
-    simd8<uint8_t> is_fourth_byte = prev3.saturating_sub(0xf0u-0x80); // Only 1111____ will be >= 0x80
-    return is_third_byte | is_fourth_byte;
-}
-
 } // unnamed namespace
 } // namespace rvv_vls
 } // namespace simdjson
@@ -98,7 +138,7 @@ simdjson_warn_unused error_code dom_parser_implementation::stage1(const uint8_t 
 }
 
 simdjson_warn_unused bool implementation::validate_utf8(const char *buf, size_t len) const noexcept {
-  return rvv_vls::stage1::generic_validate_utf8(buf,len);
+  return simdutf::validate_utf8(buf, len);
 }
 
 simdjson_warn_unused error_code dom_parser_implementation::stage2(dom::document &_doc) noexcept {

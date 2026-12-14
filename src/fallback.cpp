@@ -72,64 +72,16 @@ simdjson_inline bool is_cut_by_end(size_t n) {
 }
 
 simdjson_inline void validate_utf8_character() {
-  // Continuation
-  if (simdjson_unlikely((buf[idx] & 0x40) == 0)) {
-    // extra continuation
-    error = UTF8_ERROR;
-    idx++;
+  if (simdjson_likely(simdutf::scalar::utf8::validate_character(buf, idx, len))) { return; }
+  // The length that the first byte announces, for a byte that can start a
+  // character.
+  const size_t announced = buf[idx] >= 0xf0 ? 4 : buf[idx] >= 0xe0 ? 3 : 2;
+  if (buf[idx] >= 0xc0 && idx + announced > len && (is_streaming(partial) || is_cut_by_end(announced))) {
+    idx = len;
     return;
   }
-
-  // 2-byte
-  if ((buf[idx] & 0x20) == 0) {
-    // missing continuation
-    if (simdjson_unlikely(idx+1 >= len || !is_continuation(buf[idx+1]))) {
-      if (idx+1 >= len && (is_streaming(partial) || is_cut_by_end(2))) { idx = len; return; }
-      error = UTF8_ERROR;
-      idx++;
-      return;
-    }
-    // overlong: 1100000_ 10______
-    if (buf[idx] <= 0xc1) { error = UTF8_ERROR; }
-    idx += 2;
-    return;
-  }
-
-  // 3-byte
-  if ((buf[idx] & 0x10) == 0) {
-    // missing continuation
-    if (simdjson_unlikely(idx+2 >= len || !is_continuation(buf[idx+1]) || !is_continuation(buf[idx+2]))) {
-      if (idx+2 >= len && (is_streaming(partial) || is_cut_by_end(3))) { idx = len; return; }
-      error = UTF8_ERROR;
-      idx++;
-      return;
-    }
-    // overlong: 11100000 100_____ ________
-    if (buf[idx] == 0xe0 && buf[idx+1] <= 0x9f) { error = UTF8_ERROR; }
-    // surrogates: U+D800-U+DFFF 11101101 101_____
-    if (buf[idx] == 0xed && buf[idx+1] >= 0xa0) { error = UTF8_ERROR; }
-    idx += 3;
-    return;
-  }
-
-  // 4-byte
-  // missing continuation
-  if (simdjson_unlikely(idx+3 >= len || !is_continuation(buf[idx+1]) || !is_continuation(buf[idx+2]) || !is_continuation(buf[idx+3]))) {
-    if (idx+3 >= len && (is_streaming(partial) || is_cut_by_end(4))) { idx = len; return; }
-    error = UTF8_ERROR;
-    idx++;
-    return;
-  }
-  // overlong: 11110000 1000____ ________ ________
-  if (buf[idx] == 0xf0 && buf[idx+1] <= 0x8f) { error = UTF8_ERROR; }
-  // too large: > U+10FFFF:
-  // 11110100 (1001|101_)____
-  // 1111(1___|011_|0101) 10______
-  // also includes 5, 6, 7 and 8 byte characters:
-  // 11111___
-  if (buf[idx] == 0xf4 && buf[idx+1] >= 0x90) { error = UTF8_ERROR; }
-  if (buf[idx] >= 0xf5) { error = UTF8_ERROR; }
-  idx += 4;
+  error = UTF8_ERROR;
+  idx++;
 }
 
 static const uint8_t CHAR_TYPE_SPACE     = 1 << 0;
@@ -501,67 +453,8 @@ simdjson_warn_unused error_code implementation::minify(const uint8_t *buf, size_
   return quote ? UNCLOSED_STRING : SUCCESS;
 }
 
-// credit: based on code from Google Fuchsia (Apache Licensed)
 simdjson_warn_unused bool implementation::validate_utf8(const char *buf, size_t len) const noexcept {
-  const uint8_t *data = reinterpret_cast<const uint8_t *>(buf);
-  uint64_t pos = 0;
-  uint32_t code_point = 0;
-  while (pos < len) {
-    // check of the next 8 bytes are ascii.
-    uint64_t next_pos = pos + 16;
-    if (next_pos <= len) { // if it is safe to read 8 more bytes, check that they are ascii
-      uint64_t v1;
-      memcpy(&v1, data + pos, sizeof(uint64_t));
-      uint64_t v2;
-      memcpy(&v2, data + pos + sizeof(uint64_t), sizeof(uint64_t));
-      uint64_t v{v1 | v2};
-      if ((v & 0x8080808080808080) == 0) {
-        pos = next_pos;
-        continue;
-      }
-    }
-    unsigned char byte = data[pos];
-    if (byte < 0x80) {
-      pos++;
-      continue;
-    } else if ((byte & 0xe0) == 0xc0) {
-      next_pos = pos + 2;
-      if (next_pos > len) { return false; }
-      if ((data[pos + 1] & 0xc0) != 0x80) { return false; }
-      // range check
-      code_point = (byte & 0x1f) << 6 | (data[pos + 1] & 0x3f);
-      if (code_point < 0x80 || 0x7ff < code_point) { return false; }
-    } else if ((byte & 0xf0) == 0xe0) {
-      next_pos = pos + 3;
-      if (next_pos > len) { return false; }
-      if ((data[pos + 1] & 0xc0) != 0x80) { return false; }
-      if ((data[pos + 2] & 0xc0) != 0x80) { return false; }
-      // range check
-      code_point = (byte & 0x0f) << 12 |
-                   (data[pos + 1] & 0x3f) << 6 |
-                   (data[pos + 2] & 0x3f);
-      if (code_point < 0x800 || 0xffff < code_point ||
-          (0xd7ff < code_point && code_point < 0xe000)) {
-        return false;
-      }
-    } else if ((byte & 0xf8) == 0xf0) { // 0b11110000
-      next_pos = pos + 4;
-      if (next_pos > len) { return false; }
-      if ((data[pos + 1] & 0xc0) != 0x80) { return false; }
-      if ((data[pos + 2] & 0xc0) != 0x80) { return false; }
-      if ((data[pos + 3] & 0xc0) != 0x80) { return false; }
-      // range check
-      code_point =
-          (byte & 0x07) << 18 | (data[pos + 1] & 0x3f) << 12 |
-          (data[pos + 2] & 0x3f) << 6 | (data[pos + 3] & 0x3f);
-      if (code_point <= 0xffff || 0x10ffff < code_point) { return false; }
-    } else {
-      // we may have a continuation
-      return false;
-    }
-    pos = next_pos;
-  }
-  return true;
+  return simdutf::validate_utf8(buf, len);
 }
 
 } // namespace fallback

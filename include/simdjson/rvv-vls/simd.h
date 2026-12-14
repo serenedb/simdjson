@@ -117,6 +117,11 @@ namespace simd {
       v8, v9, v10,v11,v12,v13,v14,v15
     }) {}
 
+    // Repeat a 16-byte table in memory as many times as necessary (usually for lookup tables)
+    simdjson_inline static simd8<uint8_t> repeat_16(const uint8_t table[16]) {
+      return repeat_16(table[0], table[1], table[2], table[3], table[4], table[5], table[6], table[7],
+                       table[8], table[9], table[10], table[11], table[12], table[13], table[14], table[15]);
+    }
     // Repeat 16 values as many times as necessary (usually for lookup tables)
     simdjson_inline static simd8<uint8_t> repeat_16(
       uint8_t v0,  uint8_t v1,  uint8_t v2,  uint8_t v3,  uint8_t v4,  uint8_t v5,  uint8_t v6,  uint8_t v7,

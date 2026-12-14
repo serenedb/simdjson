@@ -6,8 +6,9 @@
 #include "simdjson/generic/jsoncharutils.h"
 #include "simdjson/generic/atomparsing.h"
 #include "simdjson/internal/numberparsing_tables.h"
-#include "simdjson/internal/numberparsing.h"
 #endif // SIMDJSON_CONDITIONAL_INCLUDE
+
+#include <fast_float/fast_float.h>
 
 #include <limits>
 #include <ostream>
@@ -33,463 +34,38 @@ namespace numberparsing {
 
 namespace {
 
-// Convert a mantissa, an exponent and a sign bit into an ieee64 double.
-// The real_exponent needs to be in [0, 2046] (technically real_exponent = 2047 would be acceptable).
-// The mantissa should be in [0,1<<53). The bit at index (1ULL << 52) while be zeroed.
-simdjson_inline double to_double(uint64_t mantissa, uint64_t real_exponent, bool negative) {
-    double d;
-    mantissa &= ~(1ULL << 52);
-    mantissa |= real_exponent << 52;
-    mantissa |= ((static_cast<uint64_t>(negative)) << 63);
-    std::memcpy(&d, &mantissa, sizeof(d));
-    return d;
+// The Clinger fast path and Eisel-Lemire are fast_float's: it is the same
+// algorithm, and the program links fast_float anyway. We assume
+// round-to-nearest, as simdjson always has. The sign stays a branch: the
+// branch-free sign costs about a cycle per number where signs are predictable,
+// such as prices or counts.
+constexpr fast_float::performance_hints float_hints = fast_float::performance_hints::assume_round_to_nearest;
+
+// Computes i * 10^(power), negated if "negative" is true. Returns false when
+// the result would be infinite: simdjson refuses infinite values, and the
+// caller's fallback reports the error. We assume that power is in the
+// [smallest_power, largest_power] interval: the caller is responsible for this
+// check. The caller must still fall back to a slow path when the 64-bit
+// mantissa i was truncated (more than 19 significant digits).
+template <typename T>
+simdjson_inline bool compute_float(int64_t power, uint64_t i, bool negative, T &d) {
+  if (fast_float::clinger_fast_path_impl<T, float_hints>(i, power, negative, d)) {
+    return true;
+  }
+  const fast_float::adjusted_mantissa am = fast_float::compute_float<fast_float::binary_format<T>>(power, i);
+  if (am.power2 < 0 || am.power2 == fast_float::binary_format<T>::infinite_power()) {
+    return false;
+  }
+  fast_float::to_float(negative, am, d);
+  return true;
 }
 
-// Convert a mantissa, an exponent and a sign bit into an ieee32 float (binary32).
-// The real_exponent needs to be in [0, 254] (technically real_exponent = 255 would be acceptable).
-// The mantissa should be in [0,1<<24). The bit at index (1U << 23) will be zeroed.
-simdjson_inline float to_float(uint32_t mantissa, uint32_t real_exponent, bool negative) {
-    float f;
-    mantissa &= ~(uint32_t(1) << 23);
-    mantissa |= real_exponent << 23;
-    mantissa |= ((static_cast<uint32_t>(negative)) << 31);
-    std::memcpy(&f, &mantissa, sizeof(f));
-    return f;
-}
-
-// Attempts to compute i * 10^(power) exactly; and if "negative" is
-// true, negate the result.
-// This function will only work in some cases, when it does not work, success is
-// set to false. This should work *most of the time* (like 99% of the time).
-// We assume that power is in the [smallest_power,
-// largest_power] interval: the caller is responsible for this check.
 simdjson_inline bool compute_float_64(int64_t power, uint64_t i, bool negative, double &d) {
-  // we start with a fast path
-  // It was described in
-  // Clinger WD. How to read floating point numbers accurately.
-  // ACM SIGPLAN Notices. 1990
-#ifndef FLT_EVAL_METHOD
-#error "FLT_EVAL_METHOD should be defined, please include cfloat."
-#endif
-#if (FLT_EVAL_METHOD != 1) && (FLT_EVAL_METHOD != 0)
-  // We cannot be certain that x/y is rounded to nearest.
-  if (0 <= power && power <= 22 && i <= 9007199254740991)
-#else
-  if (-22 <= power && power <= 22 && i <= 9007199254740991)
-#endif
-  {
-    // convert the integer into a double. This is lossless since
-    // 0 <= i <= 2^53 - 1.
-    d = double(i);
-    //
-    // The general idea is as follows.
-    // If 0 <= s < 2^53 and if 10^0 <= p <= 10^22 then
-    // 1) Both s and p can be represented exactly as 64-bit floating-point
-    // values
-    // (binary64).
-    // 2) Because s and p can be represented exactly as floating-point values,
-    // then s * p
-    // and s / p will produce correctly rounded values.
-    //
-    if (power < 0) {
-      d = d / simdjson::internal::power_of_ten[-power];
-    } else {
-      d = d * simdjson::internal::power_of_ten[power];
-    }
-    if (negative) {
-      d = -d;
-    }
-    return true;
-  }
-  // When 22 < power && power <  22 + 16, we could
-  // hope for another, secondary fast path.  It was
-  // described by David M. Gay in  "Correctly rounded
-  // binary-decimal and decimal-binary conversions." (1990)
-  // If you need to compute i * 10^(22 + x) for x < 16,
-  // first compute i * 10^x, if you know that result is exact
-  // (e.g., when i * 10^x < 2^53),
-  // then you can still proceed and do (i * 10^x) * 10^22.
-  // Is this worth your time?
-  // You need  22 < power *and* power <  22 + 16 *and* (i * 10^(x-22) < 2^53)
-  // for this second fast path to work.
-  // If you you have 22 < power *and* power <  22 + 16, and then you
-  // optimistically compute "i * 10^(x-22)", there is still a chance that you
-  // have wasted your time if i * 10^(x-22) >= 2^53. It makes the use cases of
-  // this optimization maybe less common than we would like. Source:
-  // http://www.exploringbinary.com/fast-path-decimal-to-floating-point-conversion/
-  // also used in RapidJSON: https://rapidjson.org/strtod_8h_source.html
-
-  // The fast path has now failed, so we are failing back on the slower path.
-
-  // In the slow path, we need to adjust i so that it is > 1<<63 which is always
-  // possible, except if i == 0, so we handle i == 0 separately.
-  if(i == 0) {
-    d = negative ? -0.0 : 0.0;
-    return true;
-  }
-
-
-  // The exponent is 1024 + 63 + power
-  //     + floor(log(5**power)/log(2)).
-  // The 1024 comes from the ieee64 standard.
-  // The 63 comes from the fact that we use a 64-bit word.
-  //
-  // Computing floor(log(5**power)/log(2)) could be
-  // slow. Instead we use a fast function.
-  //
-  // For power in (-400,350), we have that
-  // (((152170 + 65536) * power ) >> 16);
-  // is equal to
-  //  floor(log(5**power)/log(2)) + power when power >= 0
-  // and it is equal to
-  //  ceil(log(5**-power)/log(2)) + power when power < 0
-  //
-  // The 65536 is (1<<16) and corresponds to
-  // (65536 * power) >> 16 ---> power
-  //
-  // ((152170 * power ) >> 16) is equal to
-  // floor(log(5**power)/log(2))
-  //
-  // Note that this is not magic: 152170/(1<<16) is
-  // approximately equal to log(5)/log(2).
-  // The 1<<16 value is a power of two; we could use a
-  // larger power of 2 if we wanted to.
-  //
-  int64_t exponent = (((152170 + 65536) * power) >> 16) + 1024 + 63;
-
-
-  // We want the most significant bit of i to be 1. Shift if needed.
-  int lz = leading_zeroes(i);
-  i <<= lz;
-
-
-  // We are going to need to do some 64-bit arithmetic to get a precise product.
-  // We use a table lookup approach.
-  // It is safe because
-  // power >= smallest_power
-  // and power <= largest_power
-  // We recover the mantissa of the power, it has a leading 1. It is always
-  // rounded down.
-  //
-  // We want the most significant 64 bits of the product. We know
-  // this will be non-zero because the most significant bit of i is
-  // 1.
-  const uint32_t index = 2 * uint32_t(power - simdjson::internal::smallest_power);
-  // Optimization: It may be that materializing the index as a variable might confuse some compilers and prevent effective complex-addressing loads. (Done for code clarity.)
-  //
-  // The full_multiplication function computes the 128-bit product of two 64-bit words
-  // with a returned value of type value128 with a "low component" corresponding to the
-  // 64-bit least significant bits of the product and with a "high component" corresponding
-  // to the 64-bit most significant bits of the product.
-#if SIMDJSON_STATIC_REFLECTION
-  simdjson::internal::value128 firstproduct = full_multiplication(i, simdjson::internal::powers_template<>::power_of_five_128[index]);
-#else
-  simdjson::internal::value128 firstproduct = full_multiplication(i, simdjson::internal::power_of_five_128[index]);
-#endif
-
-  // Both i and power_of_five_128[index] have their most significant bit set to 1 which
-  // implies that the either the most or the second most significant bit of the product
-  // is 1. We pack values in this manner for efficiency reasons: it maximizes the use
-  // we make of the product. It also makes it easy to reason about the product: there
-  // is 0 or 1 leading zero in the product.
-
-  // Unless the least significant 9 bits of the high (64-bit) part of the full
-  // product are all 1s, then we know that the most significant 55 bits are
-  // exact and no further work is needed. Having 55 bits is necessary because
-  // we need 53 bits for the mantissa but we have to have one rounding bit and
-  // we can waste a bit if the most significant bit of the product is zero.
-  if((firstproduct.high & 0x1FF) == 0x1FF) {
-    // We want to compute i * 5^q, but only care about the top 55 bits at most.
-    // Consider the scenario where q>=0. Then 5^q may not fit in 64-bits. Doing
-    // the full computation is wasteful. So we do what is called a "truncated
-    // multiplication".
-    // We take the most significant 64-bits, and we put them in
-    // power_of_five_128[index]. Usually, that's good enough to approximate i * 5^q
-    // to the desired approximation using one multiplication. Sometimes it does not suffice.
-    // Then we store the next most significant 64 bits in power_of_five_128[index + 1], and
-    // then we get a better approximation to i * 5^q.
-    //
-    // That's for when q>=0. The logic for q<0 is somewhat similar but it is somewhat
-    // more complicated.
-    //
-    // There is an extra layer of complexity in that we need more than 55 bits of
-    // accuracy in the round-to-even scenario.
-    //
-    // The full_multiplication function computes the 128-bit product of two 64-bit words
-    // with a returned value of type value128 with a "low component" corresponding to the
-    // 64-bit least significant bits of the product and with a "high component" corresponding
-    // to the 64-bit most significant bits of the product.
-#if SIMDJSON_STATIC_REFLECTION
-    simdjson::internal::value128 secondproduct = full_multiplication(i, simdjson::internal::powers_template<>::power_of_five_128[index + 1]);
-#else
-    simdjson::internal::value128 secondproduct = full_multiplication(i, simdjson::internal::power_of_five_128[index + 1]);
-#endif
-    firstproduct.low += secondproduct.high;
-    if(secondproduct.high > firstproduct.low) { firstproduct.high++; }
-    // As it has been proven by Noble Mushtak and Daniel Lemire in "Fast Number Parsing Without
-    // Fallback" (https://arxiv.org/abs/2212.06644), at this point we are sure that the product
-    // is sufficiently accurate, and more computation is not needed.
-  }
-  uint64_t lower = firstproduct.low;
-  uint64_t upper = firstproduct.high;
-  // The final mantissa should be 53 bits with a leading 1.
-  // We shift it so that it occupies 54 bits with a leading 1.
-  ///////
-  uint64_t upperbit = upper >> 63;
-  uint64_t mantissa = upper >> (upperbit + 9);
-  lz += int(1 ^ upperbit);
-
-  // Here we have mantissa < (1<<54).
-  int64_t real_exponent = exponent - lz;
-  if (simdjson_unlikely(real_exponent <= 0)) { // we have a subnormal?
-    // Here have that real_exponent <= 0 so -real_exponent >= 0
-    if(-real_exponent + 1 >= 64) { // if we have more than 64 bits below the minimum exponent, you have a zero for sure.
-      d = negative ? -0.0 : 0.0;
-      return true;
-    }
-    // next line is safe because -real_exponent + 1 < 0
-    mantissa >>= -real_exponent + 1;
-    // Thankfully, we can't have both "round-to-even" and subnormals because
-    // "round-to-even" only occurs for powers close to 0.
-    mantissa += (mantissa & 1); // round up
-    mantissa >>= 1;
-    // There is a weird scenario where we don't have a subnormal but just.
-    // Suppose we start with 2.2250738585072013e-308, we end up
-    // with 0x3fffffffffffff x 2^-1023-53 which is technically subnormal
-    // whereas 0x40000000000000 x 2^-1023-53  is normal. Now, we need to round
-    // up 0x3fffffffffffff x 2^-1023-53  and once we do, we are no longer
-    // subnormal, but we can only know this after rounding.
-    // So we only declare a subnormal if we are smaller than the threshold.
-    real_exponent = (mantissa < (uint64_t(1) << 52)) ? 0 : 1;
-    d = to_double(mantissa, real_exponent, negative);
-    return true;
-  }
-  // We have to round to even. The "to even" part
-  // is only a problem when we are right in between two floats
-  // which we guard against.
-  // If we have lots of trailing zeros, we may fall right between two
-  // floating-point values.
-  //
-  // The round-to-even cases take the form of a number 2m+1 which is in (2^53,2^54]
-  // times a power of two. That is, it is right between a number with binary significand
-  // m and another number with binary significand m+1; and it must be the case
-  // that it cannot be represented by a float itself.
-  //
-  // We must have that w * 10 ^q == (2m+1) * 2^p for some power of two 2^p.
-  // Recall that 10^q = 5^q * 2^q.
-  // When q >= 0, we must have that (2m+1) is divible by 5^q, so 5^q <= 2^54. We have that
-  //  5^23 <=  2^54 and it is the last power of five to qualify, so q <= 23.
-  // When q<0, we have  w  >=  (2m+1) x 5^{-q}.  We must have that w<2^{64} so
-  // (2m+1) x 5^{-q} < 2^{64}. We have that 2m+1>2^{53}. Hence, we must have
-  // 2^{53} x 5^{-q} < 2^{64}.
-  // Hence we have 5^{-q} < 2^{11}$ or q>= -4.
-  //
-  // We require lower <= 1 and not lower == 0 because we could not prove that
-  // that lower == 0 is implied; but we could prove that lower <= 1 is a necessary and sufficient test.
-  if (simdjson_unlikely((lower <= 1) && (power >= -4) && (power <= 23) && ((mantissa & 3) == 1))) {
-    if((mantissa  << (upperbit + 64 - 53 - 2)) ==  upper) {
-      mantissa &= ~1;             // flip it so that we do not round up
-    }
-  }
-
-  mantissa += mantissa & 1;
-  mantissa >>= 1;
-
-  // Here we have mantissa < (1<<53), unless there was an overflow
-  if (mantissa >= (1ULL << 53)) {
-    //////////
-    // This will happen when parsing values such as 7.2057594037927933e+16
-    ////////
-    mantissa = (1ULL << 52);
-    real_exponent++;
-  }
-  mantissa &= ~(1ULL << 52);
-  // we have to check that real_exponent is in range, otherwise we bail out
-  if (simdjson_unlikely(real_exponent > 2046)) {
-    // We have an infinite value!!! We could actually throw an error here if we could.
-    return false;
-  }
-  d = to_double(mantissa, real_exponent, negative);
-  return true;
+  return compute_float(power, i, negative, d);
 }
 
-// Attempts to compute i * 10^(power) as a binary32 (float) value; and if
-// "negative" is true, negate the result.
-//
-// This is the same Eisel-Lemire algorithm as compute_float_64, retargeted at
-// binary32. It is adapted from fast_float
-// (https://github.com/fastfloat/fast_float), where the routine is written once
-// and instantiated for each binary format. We only need 24 bits of mantissa
-// instead of 53, so we ask the truncated product for 24 + 2 = 26 accurate bits
-// (plus one bit that may be lost to the "upperbit" shift), and we shift the
-// product right by (upperbit + 64 - 23 - 3) instead of (upperbit + 64 - 52 - 3).
-//
-// The power-of-five table is shared with the binary64 code: the useful range
-// for binary32, [smallest_power_binary32, largest_power_binary32], is a strict
-// subset of [smallest_power, largest_power].
-//
-// The function returns false when the result would be infinite: simdjson
-// refuses to parse infinite values, so the caller reports an error. Unlike
-// compute_float_64, a false return never means "try harder": the accuracy of
-// the two-limb product is guaranteed by Noble Mushtak and Daniel Lemire,
-// "Fast Number Parsing Without Fallback" (https://arxiv.org/abs/2212.06644).
-// The caller must still fall back to a slow path when the 64-bit mantissa i
-// was truncated (more than 19 significant digits).
-//
-// We assume that power is in the [smallest_power, largest_power] interval: the
-// caller is responsible for this check.
 simdjson_inline bool compute_float_32(int64_t power, uint64_t i, bool negative, float &d) {
-  // Powers of ten that are exactly representable as binary32 values: 10^k is
-  // exact as long as k <= 10 (5^10 = 9765625 < 2**24 while 5^11 > 2**24).
-  static constexpr float power_of_ten_float[] = {
-      1e0f, 1e1f, 1e2f, 1e3f, 1e4f, 1e5f,
-      1e6f, 1e7f, 1e8f, 1e9f, 1e10f};
-  // The range of powers of ten that a non-zero, finite binary32 value can be
-  // built from. Anything smaller rounds to zero, anything larger is infinite.
-  // These are the smallest_power_of_ten()/largest_power_of_ten() constants that
-  // fast_float uses for binary32.
-  constexpr int smallest_power_binary32 = -65;
-  constexpr int largest_power_binary32 = 38;
-
-  // We start with the fast path described in
-  // Clinger WD. How to read floating point numbers accurately.
-  // ACM SIGPLAN Notices. 1990
-#ifndef FLT_EVAL_METHOD
-#error "FLT_EVAL_METHOD should be defined, please include cfloat."
-#endif
-#if (FLT_EVAL_METHOD != 1) && (FLT_EVAL_METHOD != 0)
-  // We cannot be certain that x/y is rounded to nearest.
-  if (0 <= power && power <= 10 && i <= 16777215)
-#else
-  if (-10 <= power && power <= 10 && i <= 16777215)
-#endif
-  {
-    // Convert the integer into a float. This is lossless since
-    // 0 <= i <= 2^24 - 1.
-    d = float(i);
-    // Both d and the power of ten are exactly representable as binary32
-    // values, so the product (or quotient) is correctly rounded.
-    if (power < 0) {
-      d = d / power_of_ten_float[-power];
-    } else {
-      d = d * power_of_ten_float[power];
-    }
-    if (negative) {
-      d = -d;
-    }
-    return true;
-  }
-
-  // The fast path has failed, so we fall back on the Eisel-Lemire algorithm.
-  // It needs i > 0 (so that the leading bit of i can be normalized), so we
-  // handle i == 0 separately. We also handle the powers of ten that are so
-  // small (or so large) that the answer is zero (or infinite) whatever the
-  // mantissa is.
-  if (i == 0 || power < smallest_power_binary32) {
-    d = negative ? -0.0f : 0.0f;
-    return true;
-  }
-  if (power > largest_power_binary32) {
-    // We have, for sure, an infinite value.
-    return false;
-  }
-
-  // The exponent is 128 + 63 + power + floor(log(5**power)/log(2)).
-  // The 128 comes from the ieee32 standard (the minimal exponent is -127).
-  // The 63 comes from the fact that we use a 64-bit word.
-  // See compute_float_64 for a discussion of the magical 152170 + 65536.
-  int64_t exponent = (((152170 + 65536) * power) >> 16) + 128 + 63;
-
-  // We want the most significant bit of i to be 1. Shift if needed.
-  int lz = leading_zeroes(i);
-  i <<= lz;
-
-  // We want the most significant 64 bits of the product i * 5**power. It is
-  // safe to index the table because
-  // smallest_power <= smallest_power_binary32 <= power
-  //               <= largest_power_binary32 <= largest_power.
-  const uint32_t index = 2 * uint32_t(power - simdjson::internal::smallest_power);
-#if SIMDJSON_STATIC_REFLECTION
-  simdjson::internal::value128 firstproduct = full_multiplication(i, simdjson::internal::powers_template<>::power_of_five_128[index]);
-#else
-  simdjson::internal::value128 firstproduct = full_multiplication(i, simdjson::internal::power_of_five_128[index]);
-#endif
-
-  // Unless the least significant 38 bits of the high (64-bit) part of the full
-  // product are all 1s, then we know that the most significant 26 bits are
-  // exact and no further work is needed. Having 26 bits is necessary because
-  // we need 24 bits for the mantissa but we have to have one rounding bit and
-  // we can waste a bit if the most significant bit of the product is zero.
-  // (For binary64, the same reasoning gives 55 bits and a 9-bit mask.)
-  if((firstproduct.high & 0x3FFFFFFFFF) == 0x3FFFFFFFFF) {
-    // The truncated multiplication was not accurate enough; use the next 64
-    // bits of the power of five to refine it. See compute_float_64 for a
-    // detailed discussion.
-#if SIMDJSON_STATIC_REFLECTION
-    simdjson::internal::value128 secondproduct = full_multiplication(i, simdjson::internal::powers_template<>::power_of_five_128[index + 1]);
-#else
-    simdjson::internal::value128 secondproduct = full_multiplication(i, simdjson::internal::power_of_five_128[index + 1]);
-#endif
-    firstproduct.low += secondproduct.high;
-    if(secondproduct.high > firstproduct.low) { firstproduct.high++; }
-  }
-  uint64_t lower = firstproduct.low;
-  uint64_t upper = firstproduct.high;
-  // The final mantissa should be 24 bits with a leading 1.
-  // We shift it so that it occupies 25 bits with a leading 1.
-  ///////
-  uint64_t upperbit = upper >> 63;
-  uint64_t mantissa = upper >> (upperbit + 38); // 38 == 64 - 23 - 3
-  lz += int(1 ^ upperbit);
-
-  // Here we have mantissa < (1<<25).
-  int64_t real_exponent = exponent - lz;
-  if (simdjson_unlikely(real_exponent <= 0)) { // we have a subnormal?
-    // Here we have that real_exponent <= 0 so -real_exponent >= 0
-    if(-real_exponent + 1 >= 64) { // if we have more than 64 bits below the minimum exponent, you have a zero for sure.
-      d = negative ? -0.0f : 0.0f;
-      return true;
-    }
-    // next line is safe because -real_exponent + 1 < 64
-    mantissa >>= -real_exponent + 1;
-    // Thankfully, we can't have both "round-to-even" and subnormals because
-    // "round-to-even" only occurs for powers close to 0.
-    mantissa += (mantissa & 1); // round up
-    mantissa >>= 1;
-    // As in compute_float_64, rounding up may take us out of the subnormal
-    // range, so we can only decide after rounding.
-    real_exponent = (mantissa < (uint64_t(1) << 23)) ? 0 : 1;
-    d = to_float(uint32_t(mantissa), uint32_t(real_exponent), negative);
-    return true;
-  }
-  // We have to round to even. The "to even" part is only a problem when we are
-  // right in between two floats, which we guard against. The bounds on the
-  // power of ten are those of fast_float's
-  // min_exponent_round_to_even()/max_exponent_round_to_even() for binary32:
-  // when q >= 0, (2m+1) must be divisible by 5^q with 5^q <= 2^25, so q <= 10;
-  // when q < 0, we need 2^24 x 5^{-q} < 2^{64}, so q >= -17.
-  if (simdjson_unlikely((lower <= 1) && (power >= -17) && (power <= 10) && ((mantissa & 3) == 1))) {
-    if((mantissa << (upperbit + 38)) == upper) {
-      mantissa &= ~uint64_t(1);   // flip it so that we do not round up
-    }
-  }
-
-  mantissa += mantissa & 1;
-  mantissa >>= 1;
-
-  // Here we have mantissa < (1<<24), unless there was an overflow
-  if (mantissa >= (uint64_t(1) << 24)) {
-    mantissa = (uint64_t(1) << 23);
-    real_exponent++;
-  }
-  mantissa &= ~(uint64_t(1) << 23);
-  // we have to check that real_exponent is in range, otherwise we bail out
-  if (simdjson_unlikely(real_exponent > 254)) {
-    // We have an infinite value!!! We could actually throw an error here if we could.
-    return false;
-  }
-  d = to_float(uint32_t(mantissa), uint32_t(real_exponent), negative);
-  return true;
+  return compute_float(power, i, negative, d);
 }
 
 #if SIMDJSON_ENABLE_NAN_INF
@@ -558,22 +134,15 @@ static bool parse_float_fallback(const uint8_t *ptr, float *outFloat) {
   return !(*outFloat > (std::numeric_limits<float>::max)() || *outFloat < std::numeric_limits<float>::lowest());
 }
 
-// check quickly whether the next 8 chars are made of digits
-// at a glance, it looks better than Mula's
-// http://0x80.pl/articles/swar-digits-validate.html
+// check quickly whether the next 8 chars are made of digits, with fast_float's
+// test
 simdjson_inline bool is_made_of_eight_digits_fast(const uint8_t *chars) {
   uint64_t val;
   // this can read up to 7 bytes beyond the buffer size, but we require
   // SIMDJSON_PADDING of padding
   static_assert(7 <= SIMDJSON_PADDING, "SIMDJSON_PADDING must be bigger than 7");
   std::memcpy(&val, chars, 8);
-  // a branchy method might be faster:
-  // return (( val & 0xF0F0F0F0F0F0F0F0 ) == 0x3030303030303030)
-  //  && (( (val + 0x0606060606060606) & 0xF0F0F0F0F0F0F0F0 ) ==
-  //  0x3030303030303030);
-  return (((val & 0xF0F0F0F0F0F0F0F0) |
-           (((val + 0x0606060606060606) & 0xF0F0F0F0F0F0F0F0) >> 4)) ==
-          0x3333333333333333);
+  return fast_float::is_made_of_eight_digits_fast(val);
 }
 
 // The same idea for four characters. A block of eight only bites when eight
@@ -684,8 +253,10 @@ simdjson_inline uint64_t parse_integer_digits(const uint8_t *&p) {
     if (digit_count == 0) { return 0; }
     p += digit_count;
 
-    // Move the digits to the top; the zero bytes shifted in are leading zeros.
-    return internal::parse_eight_digits_swar(val << (64 - 8 * digit_count));
+    // Move the digits to the top and keep their values: the zero bytes shifted
+    // in are leading zeros.
+    return fast_float::parse_eight_digit_values_unrolled(
+        (val << (64 - 8 * digit_count)) & 0x0F0F0F0F0F0F0F0F);
   }
 
   i = parse_eight_digits_unrolled(p);

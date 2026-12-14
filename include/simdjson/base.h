@@ -86,7 +86,6 @@ class atomic_ptr;
 class dom_parser_implementation;
 class escape_json_string;
 class tape_ref;
-struct value128;
 enum class tape_type;
 
 #if SIMDJSON_SUPPORTS_CHAR8_T

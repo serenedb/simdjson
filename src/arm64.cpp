@@ -8,46 +8,37 @@
 #include <simdjson/arm64.h>
 #include <simdjson/arm64/implementation.h>
 
-// defining SIMDJSON_GENERIC_JSON_STRUCTURAL_INDEXER_CUSTOM_BIT_INDEXER allows us to provide our own bit_indexer::write
-#define SIMDJSON_GENERIC_JSON_STRUCTURAL_INDEXER_CUSTOM_BIT_INDEXER
-
 #include <simdjson/arm64/begin.h>
+
+// Stage 1 checks UTF-8 with simdutf's checker for this instruction set.
+#include "simdutf/arm64/begin.h"
+namespace simdutf {
+namespace SIMDUTF_IMPLEMENTATION {
+namespace {
+using namespace simd;
+#include "arm64/utf8_checker_helpers.inl.cpp"
+} // namespace
+} // namespace SIMDUTF_IMPLEMENTATION
+} // namespace simdutf
+#include "generic/utf8_validation/utf8_lookup4_algorithm.h"
+#include "simdutf/arm64/end.h"
+namespace simdjson {
+namespace arm64 {
+namespace {
+namespace utf8_validation {
+using simdutf_checker = ::simdutf::arm64::utf8_validation::utf8_checker;
+simdjson_inline ::simdutf::arm64::simd::simd8x64<uint8_t>
+simdutf_input(const simd::simd8x64<uint8_t> &in) {
+  using chunk = ::simdutf::arm64::simd::simd8<uint8_t>;
+  return {chunk(in.chunks[0].value), chunk(in.chunks[1].value), chunk(in.chunks[2].value), chunk(in.chunks[3].value)};
+}
+} // namespace utf8_validation
+} // namespace
+} // namespace arm64
+} // namespace simdjson
 #include <generic/amalgamated.h>
 #include <generic/stage1/amalgamated.h>
 #include <generic/stage2/amalgamated.h>
-
-#undef SIMDJSON_GENERIC_JSON_STRUCTURAL_INDEXER_CUSTOM_BIT_INDEXER
-
-namespace simdjson { namespace arm64 { namespace { namespace stage1 {
-
-// The generic bit_indexer::write emits the structural indexes in groups of
-// four (up to 24), so a block with five set bits computes and stores eight
-// indexes, three of them wasted. Typical JSON has four to eight structural
-// characters per 64-byte block. This version writes the first four indexes
-// unconditionally and then continues by groups of two, which cuts the wasted
-// work on such blocks at the cost of one more branch for dense blocks. Both
-// versions fall back to the same scalar loop past 24 indexes.
-simdjson_inline void bit_indexer::write(uint32_t idx, uint64_t bits) {
-  if (bits == 0) { return; }
-
-  uint32_t *dst = this->tail;
-  const int cnt = static_cast<int>(count_ones(bits));
-#if SIMDJSON_PREFER_REVERSE_BITS
-  bits = reverse_bits(bits);
-#endif
-  write_indexes<0, 4>(dst, idx, bits);
-  if (simdjson_unlikely(4 < cnt)) {
-    write_indexes_stepped<4, 24, 2>(dst, idx, bits, cnt);
-  }
-  if (simdjson_unlikely(24 < cnt)) {
-    for (int i = 24; i < cnt; ++i) {
-      write_index(dst, idx, bits, i);
-    }
-  }
-  this->tail = dst + cnt;
-}
-
-}}}} // namespace simdjson::arm64::(anonymous)::stage1
 
 //
 // Stage 1
@@ -115,17 +106,6 @@ simdjson_inline json_character_block json_character_block::classify(const simd::
   return { whitespace, op };
 }
 
-simdjson_inline bool is_ascii(const simd8x64<uint8_t>& input) {
-    simd8<uint8_t> bits = input.reduce_or();
-    return bits.max_val() < 0x80u;
-}
-
-simdjson_inline simd8<uint8_t> must_be_2_3_continuation(const simd8<uint8_t> prev2, const simd8<uint8_t> prev3) {
-    simd8<uint8_t> is_third_byte  = prev2.saturating_sub(0xe0u-0x80); // Only 111_____ will be >= 0x80
-    simd8<uint8_t> is_fourth_byte = prev3.saturating_sub(0xf0u-0x80); // Only 1111____ will be >= 0x80
-    return is_third_byte | is_fourth_byte;
-}
-
 } // unnamed namespace
 } // namespace arm64
 } // namespace simdjson
@@ -151,7 +131,7 @@ simdjson_flatten simdjson_warn_unused error_code dom_parser_implementation::stag
 }
 
 simdjson_warn_unused bool implementation::validate_utf8(const char *buf, size_t len) const noexcept {
-  return arm64::stage1::generic_validate_utf8(buf,len);
+  return simdutf::validate_utf8(buf, len);
 }
 
 simdjson_warn_unused error_code dom_parser_implementation::stage2(dom::document &_doc) noexcept {
