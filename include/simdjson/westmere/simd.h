@@ -5,7 +5,7 @@
 #include "simdjson/westmere/base.h"
 #include "simdjson/westmere/bitmanipulation.h"
 #include "simdjson/internal/simdprune_tables.h"
-#include "simdjson/internal/partial_load.h"
+#include "simdutf/partial_load.h"
 #endif // SIMDJSON_CONDITIONAL_INCLUDE
 
 namespace simdjson {
@@ -202,21 +202,8 @@ namespace simd {
   struct simd8<uint8_t>: base8_numeric<uint8_t> {
 
     // The n < 16 bytes at ptr followed by fill bytes. Reads no byte outside [begin, ptr + n).
-    static simdjson_inline __m128i load_partial_16(const uint8_t *ptr, size_t n, const uint8_t *begin, uint8_t fill) {
-      if (size_t(ptr - begin) + n >= 16) {
-        const __m128i window = _mm_loadu_si128(reinterpret_cast<const __m128i *>(ptr + n - 16));
-        const __m128i shuffle = _mm_loadu_si128(reinterpret_cast<const __m128i *>(internal::shift_tail_mask + 16 - n));
-        // _mm_shuffle_epi8 zeroes the bytes whose index has the high bit set.
-        const __m128i filler = _mm_and_si128(_mm_cmplt_epi8(shuffle, _mm_setzero_si128()), _mm_set1_epi8(char(fill)));
-        return _mm_or_si128(_mm_shuffle_epi8(window, shuffle), filler);
-      }
-      uint64_t lo, hi;
-      internal::load_small_words(ptr, n, fill, lo, hi);
-      return _mm_set_epi64x(int64_t(hi), int64_t(lo));
-    }
-    // The n < 16 bytes at ptr followed by fill bytes. Reads no byte outside [begin, ptr + n).
     static simdjson_inline simd8<uint8_t> load_partial(const uint8_t *ptr, size_t n, const uint8_t *begin, uint8_t fill) {
-      return load_partial_16(ptr, n, begin, fill);
+      return ::simdutf::internal::load_partial_16(ptr, n, begin, fill);
     }
     simdjson_inline simd8() : base8_numeric<uint8_t>() {}
     simdjson_inline simd8(const __m128i _value) : base8_numeric<uint8_t>(_value) {}
@@ -232,6 +219,10 @@ namespace simd {
       v0, v1, v2, v3, v4, v5, v6, v7,
       v8, v9, v10,v11,v12,v13,v14,v15
     )) {}
+    // Repeat a 16-byte table in memory as many times as necessary (usually for lookup tables)
+    simdjson_inline static simd8<uint8_t> repeat_16(const uint8_t table[16]) {
+      return _mm_loadu_si128(reinterpret_cast<const __m128i *>(table));
+    }
     // Repeat 16 values as many times as necessary (usually for lookup tables)
     simdjson_inline static simd8<uint8_t> repeat_16(
       uint8_t v0,  uint8_t v1,  uint8_t v2,  uint8_t v3,  uint8_t v4,  uint8_t v5,  uint8_t v6,  uint8_t v7,

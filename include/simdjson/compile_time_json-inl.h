@@ -12,7 +12,7 @@
 #if SIMDJSON_STATIC_REFLECTION
 
 #include "simdjson/compile_time_json.h"
-#include "simdjson/internal/fast_float.h"
+#include <fast_float/fast_float.h>
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -53,10 +53,10 @@ namespace number_parsing {
 consteval std::pair<double, size_t> parse_double(const char *src,
                                                  const char *end) {
   double value = 0;
-  auto answer = simdjson_fast_float::from_chars_advanced(
+  auto answer = fast_float::from_chars_advanced(
       src, end, value,
-      simdjson_fast_float::parse_options{
-          simdjson_fast_float::chars_format::json});
+      fast_float::parse_options{
+          fast_float::chars_format::json});
   if (answer.ec == std::errc::invalid_argument) {
     simdjson_consteval_error("Invalid float value");
   }

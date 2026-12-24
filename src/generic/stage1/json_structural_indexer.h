@@ -3,13 +3,12 @@
 #ifndef SIMDJSON_CONDITIONAL_INCLUDE
 #define SIMDJSON_SRC_GENERIC_STAGE1_JSON_STRUCTURAL_INDEXER_H
 #include <generic/stage1/base.h>
-#include <generic/stage1/utf8_lookup4_algorithm.h>
+#include <generic/stage1/utf8_checker.h>
 #include <generic/stage1/buf_block_reader.h>
 #include <generic/stage1/json_string_scanner.h>
 #include <generic/stage1/json_scanner.h>
 #include <generic/stage1/json_minifier.h>
 #include <generic/stage1/find_next_document_index.h>
-#include <generic/stage1/utf8_validator.h>
 #endif // SIMDJSON_CONDITIONAL_INCLUDE
 
 // This file contains the common code every implementation uses in stage1
@@ -28,102 +27,18 @@ public:
 
   simdjson_inline bit_indexer(uint32_t *index_buf) : tail(index_buf) {}
 
-#if SIMDJSON_PREFER_REVERSE_BITS
-  /**
-    * ARM lacks a fast trailing zero instruction, but it has a fast
-    * bit reversal instruction and a fast leading zero instruction.
-    * Thus it may be profitable to reverse the bits (once) and then
-    * to rely on a sequence of instructions that call the leading
-    * zero instruction.
-    *
-    * Performance notes:
-    * The chosen routine is not optimal in terms of data dependency
-    * since zero_leading_bit might require two instructions. However,
-    * it tends to minimize the total number of instructions which is
-    * beneficial.
-    */
-  simdjson_inline void write_index(uint32_t *dst, uint32_t idx, uint64_t& rev_bits, int i) {
-    int lz = leading_zeroes(rev_bits);
-    dst[i] = static_cast<uint32_t>(idx) + lz;
-    rev_bits = zero_leading_bit(rev_bits, lz);
-  }
-#else
-  /**
-    * Under recent x64 systems, we often have both a fast trailing zero
-    * instruction and a fast 'clear-lower-bit' instruction so the following
-    * algorithm can be competitive.
-    */
-
-  simdjson_inline void write_index(uint32_t *dst, uint32_t idx, uint64_t& bits, int i) {
-    dst[i] = idx + trailing_zeroes(bits);
-    bits = clear_lowest_bit(bits);
-  }
-#endif // SIMDJSON_PREFER_REVERSE_BITS
-
-  template <int START, int N>
-  simdjson_inline int write_indexes(uint32_t *dst, uint32_t idx, uint64_t& bits) {
-    write_index(dst, idx, bits, START);
-    SIMDJSON_IF_CONSTEXPR (N > 1) {
-      write_indexes<(N-1>0?START+1:START), (N-1>=0?N-1:1)>(dst, idx, bits);
-    }
-    return START+N;
-  }
-
-  template <int START, int END, int STEP>
-  simdjson_inline int write_indexes_stepped(uint32_t *dst, uint32_t idx, uint64_t& bits, int cnt) {
-    write_indexes<START, STEP>(dst, idx, bits);
-    SIMDJSON_IF_CONSTEXPR ((START+STEP)  < END) {
-      if (simdjson_unlikely((START+STEP) < cnt)) {
-        write_indexes_stepped<(START+STEP<END?START+STEP:END), END, STEP>(dst, idx, bits, cnt);
-      }
-    }
-    return ((END-START) % STEP) == 0 ? END : (END-START) - ((END-START) % STEP) + STEP;
-  }
-
   // flatten out values in 'bits' assuming that they are are to have values of idx
   // plus their position in the bitvector, and store these indexes at
   // base_ptr[base] incrementing base as we go
   // will potentially store extra values beyond end of valid bits, so base_ptr
   // needs to be large enough to handle this
-  //
-  // If the kernel sets SIMDJSON_GENERIC_JSON_STRUCTURAL_INDEXER_CUSTOM_BIT_INDEXER, then it
-  // will provide its own version of the code.
-#ifdef SIMDJSON_GENERIC_JSON_STRUCTURAL_INDEXER_CUSTOM_BIT_INDEXER
-  simdjson_inline void write(uint32_t idx, uint64_t bits);
-#else
   simdjson_inline void write(uint32_t idx, uint64_t bits) {
     // In some instances, the next branch is expensive because it is mispredicted.
     // Unfortunately, in other cases,
     // it helps tremendously.
-    if (bits == 0)
-        return;
-
-    uint32_t *dst = this->tail;
-    int cnt = static_cast<int>(count_ones(bits));
-
-#if SIMDJSON_PREFER_REVERSE_BITS
-    bits = reverse_bits(bits);
-#endif
-#ifdef SIMDJSON_STRUCTURAL_INDEXER_STEP
-    static constexpr const int STEP = SIMDJSON_STRUCTURAL_INDEXER_STEP;
-#else
-    static constexpr const int STEP = 4;
-#endif
-    static constexpr const int STEP_UNTIL = 24;
-
-    write_indexes_stepped<0, STEP_UNTIL, STEP>(dst, idx, bits, cnt);
-    SIMDJSON_IF_CONSTEXPR (STEP_UNTIL < 64) {
-      if (simdjson_unlikely(STEP_UNTIL < cnt)) {
-        for (int i=STEP_UNTIL; i<cnt; i++) {
-          write_index(dst, idx, bits, i);
-        }
-      }
-    }
-
-    this->tail = dst + cnt;
+    if (bits == 0) { return; }
+    this->tail = write_bit_indexes<4, 5>(this->tail, idx, bits);
   }
-#endif // SIMDJSON_GENERIC_JSON_STRUCTURAL_INDEXER_CUSTOM_BIT_INDEXER
-
 };
 
 class json_structural_indexer {
@@ -157,25 +72,7 @@ private:
 simdjson_inline json_structural_indexer::json_structural_indexer(uint32_t *structural_indexes) : indexer{structural_indexes} {}
 
 // Skip the last character if it is partial
-simdjson_inline size_t trim_partial_utf8(const uint8_t *buf, size_t len) {
-  if (simdjson_unlikely(len < 3)) {
-    switch (len) {
-      case 2:
-        if (buf[len-1] >= 0xc0) { return len-1; } // 2-, 3- and 4-byte characters with only 1 byte left
-        if (buf[len-2] >= 0xe0) { return len-2; } // 3- and 4-byte characters with only 2 bytes left
-        return len;
-      case 1:
-        if (buf[len-1] >= 0xc0) { return len-1; } // 2-, 3- and 4-byte characters with only 1 byte left
-        return len;
-      case 0:
-        return len;
-    }
-  }
-  if (buf[len-1] >= 0xc0) { return len-1; } // 2-, 3- and 4-byte characters with only 1 byte left
-  if (buf[len-2] >= 0xe0) { return len-2; } // 3- and 4-byte characters with only 1 byte left
-  if (buf[len-3] >= 0xf0) { return len-3; } // 4-byte characters with only 3 bytes left
-  return len;
-}
+using ::simdutf::scalar::utf8::trim_partial_utf8;
 
 //
 // PERF NOTES:
@@ -231,10 +128,13 @@ error_code json_structural_indexer::index(const uint8_t *buf, size_t len, dom_pa
   return indexer.finish(parser, reader.block_index(), len, partial);
 }
 
-// The error of a document that has an unclosed string, in regular mode.
-simdjson_never_inline error_code unclosed_string_error(const uint8_t *buf, size_t len, bool unescaped_chars, bool utf8_suspect) noexcept {
+// The error of a document that has an unclosed string, in regular mode: the
+// parser holds the whole document. A character cut by the end of the input
+// belongs to the unclosed string, as when streaming. The block loop keeps no
+// pointer or length alive for it.
+simdjson_never_inline error_code unclosed_string_error(const dom_parser_implementation &parser, bool unescaped_chars, bool utf8_suspect) noexcept {
   if (unescaped_chars) { return UNESCAPED_CHARS; }
-  if (utf8_suspect && !generic_validate_utf8<utf8_checker>(buf, trim_partial_utf8(buf, len))) { return UTF8_ERROR; }
+  if (utf8_suspect && !simdutf::validate_utf8(reinterpret_cast<const char *>(parser.buf), trim_partial_utf8(parser.buf, parser.len))) { return UTF8_ERROR; }
   return UNCLOSED_STRING;
 }
 
@@ -265,7 +165,7 @@ simdjson_inline error_code json_structural_indexer::index_small(const uint8_t *b
   parser.structural_indexes[n + 2] = 0;
   parser.next_structural_index = 0;
   if (simdjson_unlikely(error != SUCCESS)) {
-    return unclosed_string_error(buf, len, indexer.unescaped_chars_error != 0, indexer.checker.errors() != SUCCESS);
+    return unclosed_string_error(parser, indexer.unescaped_chars_error != 0, indexer.checker.errors() != SUCCESS);
   }
   if (indexer.unescaped_chars_error) { return UNESCAPED_CHARS; }
   // The bytes past len are spaces: no index exceeds len, unlike in finish().
@@ -356,14 +256,8 @@ simdjson_inline error_code json_structural_indexer::finish(dom_parser_implementa
   // document_stream::truncated_bytes() reads them even on error.
   if (simdjson_unlikely(should_we_exit)) {
     // The error is UNCLOSED_STRING, which iterate_allow_incomplete_json()
-    // accepts: it must not hide an invalid input. A character cut by the end
-    // of the input belongs to the unclosed string, as when streaming.
-    if (unescaped_chars_error) { return UNESCAPED_CHARS; }
-    if (checker.errors() != SUCCESS &&
-        !generic_validate_utf8<utf8_checker>(parser.buf, trim_partial_utf8(parser.buf, len))) {
-      return UTF8_ERROR;
-    }
-    return error;
+    // accepts: it must not hide an invalid input.
+    return unclosed_string_error(parser, unescaped_chars_error != 0, checker.errors() != SUCCESS);
   }
   if (unescaped_chars_error) { return UNESCAPED_CHARS; }
 
@@ -514,8 +408,5 @@ simdjson_inline error_code json_structural_indexer::finish(dom_parser_implementa
 } // unnamed namespace
 } // namespace SIMDJSON_IMPLEMENTATION
 } // namespace simdjson
-
-// Clear CUSTOM_BIT_INDEXER so other implementations can set it if they need to.
-#undef SIMDJSON_GENERIC_JSON_STRUCTURAL_INDEXER_CUSTOM_BIT_INDEXER
 
 #endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_STRUCTURAL_INDEXER_H

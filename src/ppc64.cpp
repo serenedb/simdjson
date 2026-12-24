@@ -9,6 +9,33 @@
 #include <simdjson/ppc64/implementation.h>
 
 #include <simdjson/ppc64/begin.h>
+
+// Stage 1 checks UTF-8 with simdutf's checker for this instruction set.
+#include "simdutf/ppc64/begin.h"
+namespace simdutf {
+namespace SIMDUTF_IMPLEMENTATION {
+namespace {
+using namespace simd;
+#include "ppc64/utf8_checker_helpers.inl.cpp"
+} // namespace
+} // namespace SIMDUTF_IMPLEMENTATION
+} // namespace simdutf
+#include "generic/utf8_validation/utf8_lookup4_algorithm.h"
+#include "simdutf/ppc64/end.h"
+namespace simdjson {
+namespace ppc64 {
+namespace {
+namespace utf8_validation {
+using simdutf_checker = ::simdutf::ppc64::utf8_validation::utf8_checker;
+simdjson_inline ::simdutf::ppc64::simd::simd8x64<uint8_t>
+simdutf_input(const simd::simd8x64<uint8_t> &in) {
+  using chunk = ::simdutf::ppc64::simd::simd8<uint8_t>;
+  return {chunk(in.chunks[0].value), chunk(in.chunks[1].value), chunk(in.chunks[2].value), chunk(in.chunks[3].value)};
+}
+} // namespace utf8_validation
+} // namespace
+} // namespace ppc64
+} // namespace simdjson
 #include <generic/amalgamated.h>
 #include <generic/stage1/amalgamated.h>
 #include <generic/stage2/amalgamated.h>
@@ -65,17 +92,6 @@ simdjson_inline json_character_block json_character_block::classify(const simd::
   return { whitespace, op };
 }
 
-simdjson_inline bool is_ascii(const simd8x64<uint8_t>& input) {
-  // careful: 0x80 is not ascii.
-  return input.reduce_or().saturating_sub(0x7fu).bits_not_set_anywhere();
-}
-
-simdjson_inline simd8<uint8_t> must_be_2_3_continuation(const simd8<uint8_t> prev2, const simd8<uint8_t> prev3) {
-  simd8<uint8_t> is_third_byte  = prev2.saturating_sub(0xe0u-0x80); // Only 111_____ will be >= 0x80
-  simd8<uint8_t> is_fourth_byte = prev3.saturating_sub(0xf0u-0x80); // Only 1111____ will be >= 0x80
-  return is_third_byte | is_fourth_byte;
-}
-
 } // unnamed namespace
 } // namespace ppc64
 } // namespace simdjson
@@ -101,7 +117,7 @@ simdjson_warn_unused error_code dom_parser_implementation::stage1(const uint8_t 
 }
 
 simdjson_warn_unused bool implementation::validate_utf8(const char *buf, size_t len) const noexcept {
-  return ppc64::stage1::generic_validate_utf8(buf,len);
+  return simdutf::validate_utf8(buf, len);
 }
 
 simdjson_warn_unused error_code dom_parser_implementation::stage2(dom::document &_doc) noexcept {

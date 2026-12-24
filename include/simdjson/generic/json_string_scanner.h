@@ -1,15 +1,14 @@
-#ifndef SIMDJSON_SRC_GENERIC_STAGE1_JSON_STRING_SCANNER_H
+#ifndef SIMDJSON_GENERIC_JSON_STRING_SCANNER_H
 
 #ifndef SIMDJSON_CONDITIONAL_INCLUDE
-#define SIMDJSON_SRC_GENERIC_STAGE1_JSON_STRING_SCANNER_H
-#include <generic/stage1/base.h>
-#include <generic/stage1/json_escape_scanner.h>
+#define SIMDJSON_GENERIC_JSON_STRING_SCANNER_H
+#include "simdjson/generic/base.h"
+#include "simdjson/generic/json_escape_scanner.h"
 #endif // SIMDJSON_CONDITIONAL_INCLUDE
 
 namespace simdjson {
 namespace SIMDJSON_IMPLEMENTATION {
 namespace {
-namespace stage1 {
 
 struct json_string_block {
   // We spell out the constructors in the hope of resolving inlining issues with Visual Studio 2017
@@ -28,6 +27,8 @@ struct json_string_block {
   simdjson_really_inline uint64_t non_quote_outside_string(uint64_t mask) const { return mask & ~_in_string; }
   // Tail of string (everything except the start quote)
   simdjson_really_inline uint64_t string_tail() const { return _in_string ^ _quote; }
+  // String characters, including the start quote but not the end quote
+  simdjson_really_inline uint64_t in_string() const { return _in_string; }
 
   // escaped characters (backslashed--does not include the hex characters after \u)
   uint64_t _escaped;
@@ -37,14 +38,14 @@ struct json_string_block {
   uint64_t _in_string;
 };
 
-// Scans blocks for string characters, storing the state necessary to do so
-class json_string_scanner {
-public:
-  simdjson_really_inline json_string_block next(const simd::simd8x64<uint8_t>& in);
+// Scans blocks for string characters, storing the state necessary to do so.
+// The state is public so a scan can be suspended and resumed elsewhere.
+struct json_string_scanner {
+  // backslash and raw_quote are the masks of '\\' and '"' in the block.
+  simdjson_really_inline json_string_block next(uint64_t backslash, uint64_t raw_quote);
   // Returns either UNCLOSED_STRING or SUCCESS
   simdjson_really_inline error_code finish();
 
-private:
   // Scans for escape characters
   json_escape_scanner escape_scanner{};
   // Whether the last iteration was still inside a string (all 1's = true, all 0's = false).
@@ -59,10 +60,9 @@ private:
 //
 // Backslash sequences outside of quotes will be detected in stage 2.
 //
-simdjson_really_inline json_string_block json_string_scanner::next(const simd::simd8x64<uint8_t>& in) {
-  const uint64_t backslash = in.eq('\\');
+simdjson_really_inline json_string_block json_string_scanner::next(uint64_t backslash, uint64_t raw_quote) {
   const uint64_t escaped = escape_scanner.next(backslash).escaped;
-  const uint64_t quote = in.eq('"') & ~escaped;
+  const uint64_t quote = raw_quote & ~escaped;
 
   //
   // prefix_xor flips on bits inside the string (and flips off the end quote).
@@ -91,9 +91,8 @@ simdjson_really_inline error_code json_string_scanner::finish() {
   return SUCCESS;
 }
 
-} // namespace stage1
 } // unnamed namespace
 } // namespace SIMDJSON_IMPLEMENTATION
 } // namespace simdjson
 
-#endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_STRING_SCANNER_H
+#endif // SIMDJSON_GENERIC_JSON_STRING_SCANNER_H

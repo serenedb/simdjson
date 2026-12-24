@@ -8,7 +8,6 @@ SIMDJSON_PUSH_DISABLE_UNUSED_WARNINGS
 #include <from_chars.cpp>
 #include <internal/error_tables.cpp>
 #include <internal/jsoncharutils_tables.cpp>
-#include <internal/numberparsing_tables.cpp>
 #include <internal/simdprune_tables.cpp>
 
 #include <simdjson/generic/dependencies.h>

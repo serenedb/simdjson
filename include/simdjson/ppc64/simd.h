@@ -308,6 +308,10 @@ template <> struct simd8<uint8_t> : base8_numeric<uint8_t> {
         uint8_t v11, uint8_t v12, uint8_t v13, uint8_t v14, uint8_t v15)
       : simd8((__m128i){v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12,
                         v13, v14, v15}) {}
+  // Repeat a 16-byte table in memory as many times as necessary (usually for lookup tables)
+  simdjson_inline static simd8<uint8_t> repeat_16(const uint8_t table[16]) {
+    return simd8<uint8_t>::load(table);
+  }
   // Repeat 16 values as many times as necessary (usually for lookup tables)
   simdjson_inline static simd8<uint8_t>
   repeat_16(uint8_t v0, uint8_t v1, uint8_t v2, uint8_t v3, uint8_t v4,

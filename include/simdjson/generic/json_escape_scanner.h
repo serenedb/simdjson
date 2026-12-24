@@ -1,15 +1,13 @@
-#ifndef SIMDJSON_SRC_GENERIC_STAGE1_JSON_ESCAPE_SCANNER_H
+#ifndef SIMDJSON_GENERIC_JSON_ESCAPE_SCANNER_H
 
 #ifndef SIMDJSON_CONDITIONAL_INCLUDE
-#define SIMDJSON_SRC_GENERIC_STAGE1_JSON_ESCAPE_SCANNER_H
-#include <generic/stage1/base.h>
-#include <generic/stage1/buf_block_reader.h>
+#define SIMDJSON_GENERIC_JSON_ESCAPE_SCANNER_H
+#include "simdjson/generic/base.h"
 #endif // SIMDJSON_CONDITIONAL_INCLUDE
 
 namespace simdjson {
 namespace SIMDJSON_IMPLEMENTATION {
 namespace {
-namespace stage1 {
 
 /**
  * Scans for escape characters in JSON, taking care with multiple backslashes (\\n vs. \n).
@@ -48,11 +46,18 @@ struct json_escape_scanner {
    *        escaped itself). e.g. block.eq('\\')
    */
   simdjson_really_inline escaped_and_escape next(uint64_t backslash) noexcept {
-
 #if !SIMDJSON_SKIP_BACKSLASH_SHORT_CIRCUIT
     if (!backslash) { return {next_escaped_without_backslashes(), 0}; }
 #endif
+    return next_branchless(backslash);
+  }
 
+  /**
+   * next() without its shortcut for words that have no backslash, for callers
+   * whose words have backslashes too irregularly for that branch to predict.
+   * The result is the same.
+   */
+  simdjson_really_inline escaped_and_escape next_branchless(uint64_t backslash) noexcept {
     // |                                | Mask (shows characters instead of 1's) | Depth | Instructions        |
     // |--------------------------------|----------------------------------------|-------|---------------------|
     // | string                         | `\\n_\\\n___\\\n___\\\\___\\\\__\\\`   |       |                     |
@@ -143,9 +148,8 @@ private:
   }
 };
 
-} // namespace stage1
 } // unnamed namespace
 } // namespace SIMDJSON_IMPLEMENTATION
 } // namespace simdjson
 
-#endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_STRING_SCANNER_H
+#endif // SIMDJSON_GENERIC_JSON_ESCAPE_SCANNER_H

@@ -1,4 +1,6 @@
 #define SIMDJSON_IMPLEMENTATION icelake
+#define SIMDJSON_CUSTOM_BIT_INDEXES 1
+#define SIMDJSON_CUSTOM_MARKED_BIT_INDEXES 1
 #include "simdjson/icelake/base.h"
 #include "simdjson/icelake/intrinsics.h"
 

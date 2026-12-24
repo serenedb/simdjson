@@ -3,7 +3,7 @@
 
 #include <base.h>
 
-#include "simdjson/internal/fast_float.h"
+#include <fast_float/fast_float.h>
 
 #include <cstdint>
 #include <cstring>
@@ -20,9 +20,8 @@ namespace internal {
  * round. That should only be seen in adversarial scenarios; we do not expect
  * production systems to even produce such floating-point numbers.
  *
- * The work is handed to fast_float (vendored in
- * include/simdjson/internal/fast_float.h), which settles the rounding by
- * comparing a bigint against a scaled power of five. It is correctly rounded,
+ * The work is handed to fast_float, which settles the rounding by comparing a
+ * bigint against a scaled power of five. It is correctly rounded,
  * and quick enough that an adversarial document is no longer worth worrying
  * about.
  **/
@@ -47,8 +46,8 @@ const char *find_end_of_number(const char *first) noexcept {
 // The input is JSON, so parse it under the JSON grammar: no hexadecimal, no
 // leading plus, and no infinity or NaN spellings. Those are handled (or
 // rejected) before we ever get here.
-constexpr simdjson_fast_float::parse_options json_options{
-    simdjson_fast_float::chars_format::json};
+constexpr fast_float::parse_options json_options{
+    fast_float::chars_format::json};
 
 // fast_float reports result_out_of_range for a value at either edge of the
 // format, writing +/-0 when it underflows and +/-infinity when it overflows.
@@ -59,7 +58,7 @@ constexpr simdjson_fast_float::parse_options json_options{
 template <typename T> T parse_with_fast_float(const char *first, const char *end) noexcept {
   T value{};
   auto answer =
-      simdjson_fast_float::from_chars_advanced(first, end, value, json_options);
+      fast_float::from_chars_advanced(first, end, value, json_options);
   if (answer.ec == std::errc::invalid_argument) { return T(0); }
   return value;
 }

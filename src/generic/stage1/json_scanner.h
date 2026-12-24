@@ -4,7 +4,7 @@
 #define SIMDJSON_SRC_GENERIC_STAGE1_JSON_SCANNER_H
 #include <generic/stage1/base.h>
 #include <generic/json_character_block.h>
-#include <generic/stage1/json_string_scanner.h>
+#include "simdjson/generic/json_string_scanner.h"
 #endif // SIMDJSON_CONDITIONAL_INCLUDE
 
 namespace simdjson {
@@ -132,7 +132,7 @@ simdjson_inline uint64_t follows(const uint64_t match, uint64_t &overflow) {
 }
 
 simdjson_inline json_block json_scanner::next(const simd::simd8x64<uint8_t>& in) {
-  json_string_block strings = string_scanner.next(in);
+  json_string_block strings = string_scanner.next(in.eq('\\'), in.eq('"'));
   // identifies the white-space and the structural characters
   json_character_block characters = json_character_block::classify(in);
   // The term "scalar" refers to anything except structural characters and white space
